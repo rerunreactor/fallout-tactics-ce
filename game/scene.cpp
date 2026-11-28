@@ -1987,12 +1987,43 @@ constexpr float kWorldToMetres = 1.0f / kEntityWorldScale;
 // is 1 here.  PLACEHOLDER.
 constexpr float kMaxMovementSpeed = 1.0f;
 
-// The reach at which a walker opens a door that has no sensor.  How the
-// original gets a walker through such a door isn't recovered, so this is a
-// PLACEHOLDER: one and a half tiles, which is about an arm's length past the
-// door leaf once the two half-extents are subtracted.  A sensor door uses
-// its own "Sensor Range" instead.
-constexpr float kDoorOpenRadius = 9.0f * kWorldToMetres;
+// Whether a walker of this race opens a door it walks into.
+// `BaseAI::BaseAIMaybeOpenDoorRelated @00525730` asks
+// `IsSpecialCreatureTypeName @0062b700` with the posture "Magic", which no
+// race has, so only the function's first list answers: these animals, turrets
+// and robots never open a door.
+bool RaceOpensDoors(const std::string& race) {
+    static const char* const kCannot[] = {
+        "DeathclawBaby", "BDCSmall",          "BDCLarge",    "Dog",        "Wolf",
+        "Wasp",          "Radscorpion",       "Rat",         "Brahmin",    "Komodo",
+        "GunTurret01",   "RobotPacification", "RobotLifter", "RobotHover", "RobotTank",
+        "RobotBehemoth", "RobotSecurity",     "RobotScurry"};
+    for (const char* c : kCannot) {
+        if (race == c) return false;
+    }
+    return true;
+}
+
+// A door is open, for collision and for `Door::IsDoorClosed @005b3490`, from
+// the moment it starts opening to the moment it starts closing:
+// `Door::DoorOpenStuff @005b2960` sets Door+0x1a6 as "Opening" begins, and
+// `Door::CloseDoorStuff @005b2990` clears it as "Closing" begins.
+bool DoorIsShut(const LiveEntity& d) {
+    return d.action != "Opening" && d.action != "Opened";
+}
+
+// Whether an actor stands on a door's storey.  This can't compare the two
+// boxes, because the navigation grid's floor sits above the stored height of
+// the entities on it (see ReachGap).  Of the 515 door records on the shipped
+// maps, the floor nearest each one is at its base (191, give or take 2 units)
+// or 13 to 22 units above it (160); 162 of the other 164 see a roof or an
+// upper storey 25 or more above.  So the actor's feet may be up to
+// kDoorStoreySlack above the door's base, and its head must be above that
+// base.  RECONSTRUCTION.
+constexpr int32_t kDoorStoreySlack = 24;
+bool OnDoorStorey(const LiveEntity& a, const LiveEntity& d) {
+    return a.world[1] <= d.world[1] + kDoorStoreySlack && d.world[1] < a.world[1] + a.bbox[1];
+}
 
 }  // namespace
 
@@ -2214,9 +2245,9 @@ void Scene::RefreshDynamicBlockers() {
     std::fill(m_nav.dyn.begin(), m_nav.dyn.end(), 0);
     for (const LiveEntity& e : m_entities) {
         if (e.isDoor) {
-            // An unlocked door does not block a path: it opens as a walker
-            // reaches it (see DoorThink), so it is a passable cell that
-            // happens to play an animation.  A locked door that is closed
+            // An unlocked door does not block a path: a walker opens it as
+            // it walks into it (see StepMovement), so it is a passable cell
+            // that happens to play an animation.  A locked door that is closed
             // opens for nobody, so its box blocks until it is unlocked, by the
             // same height rule as any other blocker.  Where a cell's surface
             // is a roof or a storey above the door, the door doesn't block
@@ -2563,7 +2594,32 @@ void Scene::StepMovement(LiveEntity& e) {
     {
         const int32_t nx = static_cast<int32_t>(std::lround(pos[0] * kEntityWorldScale));
         const int32_t nz = static_cast<int32_t>(std::lround(pos[2] * kEntityWorldScale));
-        if ((nx != e.world[0] || nz != e.world[2]) && !ActorBoxFree(e, nx, nz, false)) {
+        const bool steps = nx != e.world[0] || nz != e.world[2];
+        // A shut door blocks the step like any other box.  `Actor::Move
+        // @0055ba20` offers such a step to the actor's BaseAI first, and
+        // `BaseAI::BaseAIMaybeOpenDoorRelated @00525730` has the actor use
+        // the door (`Door::MaybeUseEntity @005af330`) when it is shut,
+        // unlocked and in reach and the walker's race opens doors.  A use
+        // that works stops the walker: `Actor::StopMovement(1) @0055cf90`
+        // drops the path, so the door opens and the walker waits in front of
+        // it.  Anything else is an ordinary blocked step.  The path search
+        // itself goes through an unlocked door (`DirSearch::
+        // TestVisibilityAndCount @005115b0` skips one), as the nav grid does.
+        const int32_t door = steps && e.isActor && !e.isVehicle ? DoorInStep(e, nx, nz) : -1;
+        if (door >= 0) {
+            const LiveEntity& d = m_entities[static_cast<size_t>(door)];
+            const int32_t self = static_cast<int32_t>(&e - m_entities.data());
+            std::string why;
+            if (RaceOpensDoors(e.raceType) && !d.isLocked && CanReachToUse(e, d) &&
+                UseEntity(self, door, &why, nullptr)) {
+                e.moving = false;
+                e.path.clear();
+                e.blockedTicks = 0;
+                SelectDestinationAnimationState(e);
+                return;
+            }
+        }
+        if (steps && (door >= 0 || !ActorBoxFree(e, nx, nz, false))) {
             ++e.blockedTicks;
             const int32_t gdx = e.goal[0] - e.world[0], gdz = e.goal[2] - e.world[2];
             const int32_t near2 = (kFreeTileRings + std::max(e.bbox[0], e.bbox[2])) *
@@ -2698,49 +2754,101 @@ void Scene::PlayDoorLockSound(const LiveEntity& e, DoorLockSound which) {
 //    half the two boxes' summed x+z extents) and closes when nothing is.
 //    The original rechecks on a timer that grows with the distance; this
 //    checks every tick.
-//  - PORT ADDITION: a door without a sensor opens for a walker within
-//    kDoorOpenRadius, so the squad can get through.  It stays open.  A
-//    locked one doesn't, as with the sensor.
+//  - Any other door does nothing by itself.  A walker opens it by walking
+//    into it (see StepMovement), and a switch or a script can work it.
 //  - An "Auto Close" door closes Time Open seconds after it opened
-//    (`Door::DoGameThink @005b0100`).  The original first asks `Door+0x738`,
-//    whose body isn't ported; RECONSTRUCTION: it stays open while someone is
-//    within reach.  Either way the timer is spent.
+//    (`Door::DoGameThink @005b0100`), if `Door+0x738` (`Door::Vtable462
+//    @005b21b0`) lets it.  That scans the door's box and refuses while
+//    something stands in it.  RECONSTRUCTION: here, while a living actor's
+//    box overlaps the door's, and for a sensor door also while someone is in
+//    range, since its sensor would reopen it at once.  Either way the timer
+//    is spent.
 void Scene::DoorThink(LiveEntity& e) {
-    const float doorHalf =
-        static_cast<float>(e.bbox[0] + e.bbox[2]) * 0.5f * kWorldToMetres * 0.5f;
-    const float radius = e.doorSensor ? e.doorSensorRange : kDoorOpenRadius;
     bool near = false;
-    for (const LiveEntity& a : m_entities) {
-        if (!a.isActor) {
-            continue;
+    if (e.doorSensor) {
+        const float doorHalf =
+            static_cast<float>(e.bbox[0] + e.bbox[2]) * 0.5f * kWorldToMetres * 0.5f;
+        for (const LiveEntity& a : m_entities) {
+            if (!a.isActor) {
+                continue;
+            }
+            const float dx = e.wpos[0] - a.wpos[0];
+            const float dy = e.wpos[1] - a.wpos[1];
+            const float dz = e.wpos[2] - a.wpos[2];
+            float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            d -= doorHalf +
+                 static_cast<float>(a.bbox[0] + a.bbox[2]) * 0.5f * kWorldToMetres * 0.5f;
+            if (d < 0.0f) {
+                d = 0.0f;
+            }
+            if (d <= e.doorSensorRange) {
+                near = true;
+                break;
+            }
         }
-        const float dx = e.wpos[0] - a.wpos[0];
-        const float dy = e.wpos[1] - a.wpos[1];
-        const float dz = e.wpos[2] - a.wpos[2];
-        float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-        d -= doorHalf +
-             static_cast<float>(a.bbox[0] + a.bbox[2]) * 0.5f * kWorldToMetres * 0.5f;
-        if (d < 0.0f) {
-            d = 0.0f;
+        const bool closed = e.action == "Closed" || e.action == "Closing" || e.action.empty();
+        if (e.isLocked) {
+            // The proximity check returns at once for a locked door.
+        } else if (near && closed) {
+            SetDoorState(e, "Opening");
+        } else if (!near && !closed) {
+            SetDoorState(e, "Closing");
         }
-        if (d <= radius) {
-            near = true;
-            break;
-        }
-    }
-    const bool closed = e.action == "Closed" || e.action == "Closing" || e.action.empty();
-    if (e.isLocked) {
-        // The proximity check returns at once for a locked door.
-    } else if (near && closed) {
-        SetDoorState(e, "Opening");
-    } else if (!near && !closed && e.doorSensor) {
-        SetDoorState(e, "Closing");
     }
     const int64_t now = m_ticks * kTickMs;
     if (e.doorCloseAtMs > 0 && now >= e.doorCloseAtMs) {
         e.doorCloseAtMs = 0;
-        if (e.doorAutoClose && e.action == "Opened" && !near) SetDoorState(e, "Closing");
+        if (e.doorAutoClose && e.action == "Opened" && !near && !DoorwayOccupied(e)) {
+            SetDoorState(e, "Closing");
+        }
     }
+}
+
+bool Scene::DoorwayOccupied(const LiveEntity& d) const {
+    const int32_t x0 = d.world[0] - d.bbox[0] / 2, z0 = d.world[2] - d.bbox[2] / 2;
+    const int32_t x1 = x0 + std::max(1, d.bbox[0]), z1 = z0 + std::max(1, d.bbox[2]);
+    for (const LiveEntity& a : m_entities) {
+        if (!a.isActor || a.dead) continue;
+        const int32_t aw = std::max(1, a.bbox[0]), ad = std::max(1, a.bbox[2]);
+        const int32_t ax0 = a.world[0] - aw / 2, az0 = a.world[2] - ad / 2;
+        if (ax0 < x1 && x0 < ax0 + aw && az0 < z1 && z0 < az0 + ad && OnDoorStorey(a, d)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The shut door, if any, that a step from the actor's position to (wx, wz)
+// walks into: the actor's box at the new spot overlaps the door's on the
+// ground, and the actor stands on the door's storey.  A door the actor
+// already overlaps doesn't count, so one caught in a doorway as it closes can
+// still step out.  Where two storeys' doors stand one above the other, 13
+// units apart (mission 8), the one nearest the walker's feet is the one it
+// meets, open or shut.  RECONSTRUCTION: the original finds the door in the
+// swept test `ScanRegionForClippedLines @006e73e0` that `Actor::Move
+// @0055ba20` runs over the step.
+int32_t Scene::DoorInStep(const LiveEntity& e, int32_t wx, int32_t wz) const {
+    const int32_t bw = std::max(1, e.bbox[0]), bd = std::max(1, e.bbox[2]);
+    auto overlaps = [&](const LiveEntity& d, int32_t px, int32_t pz) {
+        const int32_t x0 = px - bw / 2, z0 = pz - bd / 2;
+        const int32_t dx0 = d.world[0] - d.bbox[0] / 2, dz0 = d.world[2] - d.bbox[2] / 2;
+        return x0 < dx0 + std::max(1, d.bbox[0]) && dx0 < x0 + bw &&
+               z0 < dz0 + std::max(1, d.bbox[2]) && dz0 < z0 + bd && OnDoorStorey(e, d);
+    };
+    int32_t best = -1, bestDy = 0;
+    for (size_t i = 0; i < m_entities.size(); ++i) {
+        const LiveEntity& d = m_entities[i];
+        if (!d.isDoor || !overlaps(d, wx, wz)) continue;
+        const int32_t dy = std::abs(e.world[1] - d.world[1]);
+        if (best < 0 || dy < bestDy) {
+            best = static_cast<int32_t>(i);
+            bestDy = dy;
+        }
+    }
+    if (best < 0) return -1;
+    const LiveEntity& d = m_entities[static_cast<size_t>(best)];
+    if (!DoorIsShut(d) || overlaps(d, e.world[0], e.world[2])) return -1;
+    return best;
 }
 
 std::string Scene::TraceMovement() const {
@@ -7456,6 +7564,10 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
         // `Entity::CanBeActivated` false: `use_code |= 0x40`.
         return fail("That does nothing.");
     }
+    // A laser door answers only a switch.  `Door::MaybeUseEntity @005af330`
+    // returns at once, with no message and nothing changed, when "Laser Door"
+    // (Door+0x1be) is set and the use doesn't come through one.
+    if (t.isDoor && t.doorLaser && !container) return true;
 
     // 1. face the target (BuildOrientationBasisFromForward +
     //    Entity::Entity_UpdateFacingFromVelocityAndBounds).

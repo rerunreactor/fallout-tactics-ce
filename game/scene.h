@@ -1126,6 +1126,8 @@ private:
     void StepMovement(LiveEntity& e);
     void SelectDestinationAnimationState(LiveEntity& e);
     void DoorThink(LiveEntity& e);
+    bool DoorwayOccupied(const LiveEntity& door) const;
+    int32_t DoorInStep(const LiveEntity& e, int32_t wx, int32_t wz) const;
     bool VehicleStep(LiveEntity& e);
     void SetDoorState(LiveEntity& e, const std::string& state);
     // `Door::SoundRelated1 @005b0850` for its three lock sounds.
