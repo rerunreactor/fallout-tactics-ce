@@ -2430,9 +2430,10 @@ bool Ui::Action(Scene* scene, const std::string& action) {
     // 0x1f, which `Actor::ActOnControllerCommand` turns into
     // `AdvanceCombatTurnPhase(entity, force = 1)`, from continuous play; in
     // turn-based, on the player's own turn only, it sends 0x1e,
-    // `World::EndCombatAndGrantSquadXP`.
+    // `World::EndCombatAndGrantSquadXP`.  The entity is the first of the
+    // selection (`WGameWorld::GetFirstLegalTargetEntity`), and it acts first.
     if (action == "shout/toggleTurnBased") {
-        if (!scene->TurnBased()) scene->SetTurnBased(true);
+        if (!scene->TurnBased()) scene->SetTurnBased(true, 0, scene->Selected());
         else if (scene->PlayersTurn()) scene->SetTurnBased(false);
         return true;
     }
