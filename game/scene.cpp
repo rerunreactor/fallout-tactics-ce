@@ -4719,6 +4719,12 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
     m_decals.push_back(d);
     // `World::UpdateCombatEntityCountAndMaybeEndCombat @00507af0`.
     if (m_combatMode != 0) RebuildTurnQueue();
+    // `Actor::EntityWasKilled @0054cc40` then calls
+    // `World::EndCombatAndGrantSquadXP @00506fe0`.
+    if (m_combatMode != 0 && FightIsOver()) {
+        Logf("the fight is over");
+        SetTurnBased(false);
+    }
 }
 
 void Scene::SpawnBlood(const LiveEntity& target, int32_t damage) {
@@ -4966,6 +4972,36 @@ void Scene::SkipTurnIfNobodyCanAct() {
         if (e.isCombatant && !e.dead && IsTurnActiveFor(m)) return;
     }
     EndTurn();
+}
+
+// `World::EndCombatAndGrantSquadXP @00506fe0`, run on every death, ends
+// turn-based play once `CheckAllAttachedAITargetsValid @0050af10` holds for
+// every entry in the queue.  That asks each member that is a legal target
+// and has a BaseAI `BaseAI::BaseAINeedsToSwitchTargetMaybe @00513680`, which
+// is false only while the AI's target (BaseAI+0x1e5) and its own actor are
+// both legal targets.  So the fight is over when no AI still holds a living
+// target.  The squad has a SentryAI, not a BaseAI, so it never holds a fight
+// open.
+//
+// Not ported: the function's player tests before the loop, and what it does
+// after. It clears overwatch, and `ActionPlayerAddExperience::
+// ActionPlayerAddExperience_GrantXPToSquadAndLog` grants each player's
+// squad an amount the port doesn't keep (NOTES.md 24).
+bool Scene::FightIsOver() const {
+    for (const std::vector<int32_t>& ms : m_turnMembers) {
+        for (int32_t m : ms) {
+            const LiveEntity& e = m_entities[static_cast<size_t>(m)];
+            if (!e.isCombatant || e.dead || e.ai < 0 ||
+                static_cast<size_t>(e.ai) >= m_ai.size()) {
+                continue;
+            }
+            const int32_t t = m_ai[static_cast<size_t>(e.ai)].currentTarget;
+            if (t < 0 || static_cast<size_t>(t) >= m_entities.size()) continue;
+            const LiveEntity& target = m_entities[static_cast<size_t>(t)];
+            if (target.isCombatant && !target.dead) return false;
+        }
+    }
+    return true;
 }
 
 void Scene::EndTurnFor(int32_t index) {

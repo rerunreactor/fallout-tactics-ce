@@ -630,6 +630,9 @@ public:
     // `CheckAnyEntityHasLegalTargetAndTurn @0050abd0`, every tick: an entry
     // nobody in it can act on is skipped.
     void SkipTurnIfNobodyCanAct();
+    // `World::EndCombatAndGrantSquadXP @00506fe0`'s test, after a death: no
+    // AI in the queue still holds a living target.
+    bool FightIsOver() const;
     // `IsEntityUsableThisTurn @00507270`: a member of the current entry that
     // hasn't ended its turn.
     bool IsTurnActiveFor(int32_t index) const;
