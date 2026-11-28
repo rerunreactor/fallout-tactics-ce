@@ -480,6 +480,10 @@ constexpr float kBonusMovePerRank = 0.2f;       // _DAT_0080c188 (a double)
 // World::StartNextCombatTurn @ 00507610: one whole round advances the world
 // clock by World+0x2c5 seconds, split evenly between the queue's entries.
 constexpr float kRoundSeconds = 7.0f;           // World+0x2c5, set by World::World
+// `SetOverwatchForSingleUnitIfReady @00509700` and
+// `SetOverwatchForReadyPlayerUnits @00509480`: the order-key bonus of the
+// entry holding the entity that started turn-based play.
+constexpr float kTurnStarterBonus = 100.0f;     // _DAT_007ff410
 }  // namespace k
 
 // ---------------------------------------------------------------------------

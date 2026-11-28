@@ -3277,6 +3277,8 @@ void Usage() {
                  "  --talk N:i                             talk to entity i (order 0x17)\n"
                  "  --skill N:<name>[,i]                   use a skilldex skill (order 0x16)\n"
                  "  --run-mode 0|1|2                       bos.cfg game.runMode: walk/smart/run\n"
+                 "  --turnbased-single 0|1|2               bos.cfg game.turnBasedSingle: continuous/\n"
+                 "                                         individual/squad turn-based\n"
                  "  --give N:i,<ent path>[,count]          put an item in i's pack   [test]\n"
                  "  --equip N:i,<ent path>                 put a weapon in i's hand  [test]\n"
                  "  --hurt N:i,<hp>                        set i's hit points        [test]\n"
@@ -3433,6 +3435,7 @@ static int RunGame(int argc, char** argv) {
     // MILESTONE 20: whether the two `bos.cfg` game options came from the
     // command line, in which case the file must not overwrite them.
     bool runModeFromFlag = false;
+    bool turnBasedFromFlag = false;
     const bool formationFromFlag = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -3580,6 +3583,9 @@ static int RunGame(int argc, char** argv) {
         } else if (a == "--run-mode") {
             g.runMode = std::atoi(next("--run-mode").c_str());
             runModeFromFlag = true;
+        } else if (a == "--turnbased-single") {
+            g.turnBasedSingle = std::atoi(next("--turnbased-single").c_str());
+            turnBasedFromFlag = true;
         } else if (a == "--kill" || a == "--speech" || a == "--setvar" || a == "--teleport") {
             const std::string v = next(a.c_str());
             const size_t c = v.find(':');
@@ -3932,7 +3938,7 @@ static int RunGame(int argc, char** argv) {
                 if (key == "game.runMode" && !runModeFromFlag) g.runMode = n;
                 else if (key == "game.formationMode" && !formationFromFlag) g.formationMode = n;
                 else if (key == "game.difficulty" && difficulty.empty()) difficulty = std::to_string(n);
-                else if (key == "game.turnBasedSingle") g.turnBasedSingle = n;
+                else if (key == "game.turnBasedSingle" && !turnBasedFromFlag) g.turnBasedSingle = n;
             }
         }
         if (g.uiOn) g.ui.SetFormationMode(g.formationMode);

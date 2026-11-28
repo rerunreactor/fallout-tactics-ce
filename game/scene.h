@@ -617,8 +617,9 @@ public:
     // `AdvanceCombatTurnPhase @00506b30` (the original's StartCombat) picks 1
     // or 2 from `{game.turnBasedSingle}` and `World::EndCombatAndGrantSquadXP
     // @00506fe0` puts it back to 0.  `mode` 1 or 2 overrides the setting.
+    // `starter` is the entity that started it, which acts first.
     void SetTurnBasedSetting(int32_t setting) { m_turnBasedSetting = setting; }
-    void SetTurnBased(bool on, int32_t mode = 0);
+    void SetTurnBased(bool on, int32_t mode = 0, int32_t starter = -1);
     bool TurnBased() const { return m_combatMode != 0; }
     int32_t CombatMode() const { return m_combatMode; }
     // `squadEndTurn`: `StartNextCombatTurn @00507610`, the whole entry.
@@ -626,6 +627,9 @@ public:
     // `characterEndTurn`: `AdvanceCombatTurnWithOverwatch @005072c0`, one
     // member; the entry ends once none of its members is left to act.
     void EndTurnFor(int32_t index);
+    // `CheckAnyEntityHasLegalTargetAndTurn @0050abd0`, every tick: an entry
+    // nobody in it can act on is skipped.
+    void SkipTurnIfNobodyCanAct();
     // `IsEntityUsableThisTurn @00507270`: a member of the current entry that
     // hasn't ended its turn.
     bool IsTurnActiveFor(int32_t index) const;
@@ -1320,6 +1324,10 @@ private:
     size_t m_turnAt = 0;                   // World+0x43C
     std::vector<int32_t> m_turnDone;       // the current entry's members who ended
     int32_t m_turnBasedSetting = 0;        // {game.turnBasedSingle}, World+0x78D
+    // The entity whose attack or order started turn-based play; its entry
+    // gets the opening round's +100 (RebuildTurnQueue).  -1 once that round
+    // is over.
+    int32_t m_turnStarter = -1;
     int64_t m_round = 0;
     std::vector<std::string> m_log;
     std::vector<Decal> m_decals;

@@ -165,6 +165,7 @@ Some values need explaining:
 | Option | Meaning |
 |---|---|
 | `--run-mode 0\|1\|2` | Always walk, smart run, always run. Default: `bos.cfg`. |
+| `--turnbased-single 0\|1\|2` | Continuous play, individual turn-based or squad turn-based. With 1 or 2, a fight switches to turn-based play by itself. Default: `bos.cfg`. |
 | `--difficulty <d>` | Combat difficulty: `0`–`4`, or `easy`, `normal`, `hard` for 0–2. Any other whole number counts as normal, as it does in the original. `x<m>`, such as `x2.5`, uses `m` as the multiplier itself. Default: `bos.cfg`'s `{game.difficulty}`. |
 | `--seed <S>` | Seed of the combat random number generator. Default: 1. |
 | `--no-ai` | Enemies don't act. |

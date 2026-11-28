@@ -1534,6 +1534,7 @@ void Scene::Update(int64_t deltaMs) {
         // MILESTONE 11.  The AI think: one BaseAI::DoEngineThink per AI
         // actor whose deadline has passed, then the player-side sentries.
         AiTick();
+        SkipTurnIfNobodyCanAct();
         // MILESTONE 17.  The queued activate: an actor that clicked something
         // out of reach is walking to it and uses it on arrival.
         StepPendingUse();
@@ -3971,6 +3972,13 @@ void Scene::ResolveAttack(LiveEntity& e) {
 
     const int32_t apCost = ActionTypeCost(mode.actionCostType);
     const int32_t attackerIdx = static_cast<int32_t>(&e - m_entities.data());
+    // `FinalizeCombatMessageFields @00611730` opens with
+    // `AdvanceCombatTurnPhase(attacker, false) @00506b30`.  In continuous play
+    // that starts turn-based play when `{game.turnBasedSingle}` (World+0x78d)
+    // isn't 0, whoever is fighting, and it comes before the attack resolves
+    // and before `Actor::AdjustAP` spends the attack's AP.  The attacker acts
+    // first.
+    if (m_combatMode == 0 && m_turnBasedSetting != 0) SetTurnBased(true, 0, attackerIdx);
     HitTerms terms;
     ComputeHitChance(attackerIdx, e.attackTarget, &terms);
 
@@ -4786,7 +4794,7 @@ bool Scene::HitRateTest(int32_t attacker, int32_t target, int32_t n, HitTerms* t
 // ---------------------------------------------------------------------------
 // Turn-based mode.
 // ---------------------------------------------------------------------------
-void Scene::SetTurnBased(bool on, int32_t mode) {
+void Scene::SetTurnBased(bool on, int32_t mode, int32_t starter) {
     if (on == (m_combatMode != 0)) return;
     if (on) {
         // `AdvanceCombatTurnPhase @00506b30` (the original's StartCombat) sets
@@ -4794,11 +4802,21 @@ void Scene::SetTurnBased(bool on, int32_t mode) {
         // turn-based, and 0 (continuous) or 2 is squad -- so starting it by
         // hand from continuous play, as Return does, gives squad mode.
         m_combatMode = (mode == 1 || mode == 2) ? mode : (m_turnBasedSetting != 1 ? 2 : 1);
+        m_turnStarter = starter;
         m_round = 1;
         m_turnAt = 0;
         m_turnDone.clear();
         RebuildTurnQueue();
         m_turnAt = 0;
+        // `ResetEntitiesForNewTurn @0050a9f0`, which `AdvanceCombatTurnPhase`
+        // runs on every entry it queues, calls each member's
+        // `Actor::StopMovement(1)`: nobody keeps walking into the first
+        // round.  An attack already in its animation still lands.
+        for (const std::vector<int32_t>& ms : m_turnMembers) {
+            for (int32_t m : ms) {
+                if (m_entities[static_cast<size_t>(m)].moving) StopMove(m);
+            }
+        }
         if (!m_turnQueue.empty()) BeginTurnFor(0);
         Logf("turn-based ON (%s): round 1, %zu turns", m_combatMode == 2 ? "squad" : "individual",
              m_turnQueue.size());
@@ -4811,6 +4829,7 @@ void Scene::SetTurnBased(bool on, int32_t mode) {
         // `World::EndCombatAndGrantSquadXP @00506fe0` clears the queue and puts
         // the mode back to 0.
         m_combatMode = 0;
+        m_turnStarter = -1;
         m_turnQueue.clear();
         m_turnMembers.clear();
         m_turnKey.clear();
@@ -4833,8 +4852,11 @@ void Scene::RebuildTurnQueue() {
     //
     // `TurnQueueEntry::RecomputeOrderKey @0050b160`:
     //     key = mean over the entry's members of (AP / maxAP) * Perception
-    // and the entity that started the fight gets +100.  The queue is sorted
-    // descending, so the highest Perception acts first.
+    // and, for the opening round only, the entry holding the entity that
+    // started the fight gets +100 (`SetOverwatchForSingleUnitIfReady
+    // @00509700`).  Each new round's keys are recomputed without it
+    // (`ApplyUnconsciousAPHandlingToEntityList` calls the key function
+    // again).  The queue is sorted descending, so the highest key acts first.
     std::vector<std::vector<int32_t>> entries;
     int32_t squadEntry = -1;
     for (size_t i = 0; i < m_entities.size(); ++i) {
@@ -4860,6 +4882,10 @@ void Scene::RebuildTurnQueue() {
             sum += frac * static_cast<float>(e.attr.perception);
         }
         keys[i] = sum / static_cast<float>(entries[i].size());
+        if (m_turnStarter >= 0 && std::find(entries[i].begin(), entries[i].end(),
+                                            m_turnStarter) != entries[i].end()) {
+            keys[i] += k::kTurnStarterBonus;
+        }
     }
     std::vector<size_t> order(entries.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -4915,6 +4941,33 @@ void Scene::BeginTurnFor(int32_t entry) {
     }
 }
 
+// `UpdateTurnAdvanceBlockedByMovingActorFlag @004fc4a0` runs
+// `World::UpdateCombatEntityCountAndMaybeEndCombat @00507af0` every tick of
+// turn-based play, and that moves the queue on (`StartNextCombatTurn`) once
+// `CheckAnyEntityHasLegalTargetAndTurn @0050abd0` finds nobody in the current
+// entry who can act.  A member can act while it's a legal target with its
+// turn left (`Actor::IsHavingTurn`, slot +0x804).  A lone member never can
+// when its player index is out of range, or when its player is a computer
+// one (@004e0120) and it has no BaseAI (`Actor::IsAttachedBaseAIMaybe`, slot
+// +0xfc): the maps' "dead" bodies, and creatures nobody gave a <baseAI>.
+// Without this the queue waited on them for ever.
+void Scene::SkipTurnIfNobodyCanAct() {
+    if (m_combatMode == 0 || m_turnAt >= m_turnMembers.size()) return;
+    const std::vector<int32_t>& ms = m_turnMembers[m_turnAt];
+    if (ms.size() == 1) {
+        const LiveEntity& e = m_entities[static_cast<size_t>(ms[0])];
+        if (e.playerIndex < 0 || (PlayerSlotSide(e.playerIndex) == 1 && e.ai < 0)) {
+            EndTurn();
+            return;
+        }
+    }
+    for (int32_t m : ms) {
+        const LiveEntity& e = m_entities[static_cast<size_t>(m)];
+        if (e.isCombatant && !e.dead && IsTurnActiveFor(m)) return;
+    }
+    EndTurn();
+}
+
 void Scene::EndTurnFor(int32_t index) {
     // `AdvanceCombatTurnWithOverwatch @005072c0` puts the unit on overwatch
     // (not modelled here) and moves the queue on only when
@@ -4955,6 +5008,7 @@ void Scene::EndTurn() {
         }
     }
     m_turnAt = m_turnMembers.size();   // nobody is active while it re-sorts
+    m_turnStarter = -1;                // the opening round's bonus is spent
     RebuildTurnQueue();
     m_turnAt = 0;
     Logf("--- round %lld ---", static_cast<long long>(m_round));

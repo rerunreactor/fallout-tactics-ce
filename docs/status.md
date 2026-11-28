@@ -44,7 +44,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - action-point costs;
   - the turn queue;
   - hit reactions, deaths and blood.
-- Real-time combat works, and so does turn-based combat, individual or squad.
+- Real-time combat works, and so does turn-based combat, individual or squad. When `bos.cfg`'s `game.turnBasedSingle` asks for it, the first attack switches a fight to turn-based play, and the attacker acts first.
 - Several of these numbers have been checked against recordings of the original. See [difftest/README.md](../difftest/README.md).
 
 ### Characters
@@ -142,7 +142,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Walking speed | The sprite's per-frame distance, multiplied by 1.0. | The original also multiplies by a per-entity speed factor whose code we haven't found. |
 | Idle pauses | Actors breathe continuously. | The original pauses between idle cycles for a time we haven't recovered. |
 | What blocks movement | A tile blocks a cell if it rises more than 3 world units above it. | The original's occupancy test isn't recovered. |
-| Crowding | Searching for a free spot stops after 8 rings. An actor replans after 3 blocked ticks. Actors don't step aside for each other; they wait. | The original's limits, and its local avoidance, aren't recovered. |
+| Crowding | Searching for a free spot stops after 8 rings. An actor replans after 3 blocked ticks. Actors don't step aside for each other; they wait. In turn-based play, an AI walker held up this way keeps its turn, and the queue waits with it. | The original's limits, and its local avoidance, aren't recovered. Nor is what `Actor::Move@0055ba20` does when a step is blocked by something other than a door. |
 | Doors | A door with a sensor opens and closes with the original's Sensor Open and Sensor Range rule. Any other door stays as it is until something uses it. A computer-controlled walker that walks into it opens it, unless it is an animal, a turret or a robot. A squad member stops in front of it, and opens it by using it. An Auto Close door closes Time Open seconds after it opens, once nobody stands in the doorway. A locked door opens for nobody, and when closed it blocks movement. Where the navigation grid takes a roof or an upper storey above the door for the floor, it doesn't block, and neither do the walls beside it. | The navigation grid's floor sits up to 22 units above the doors on it, so whether a walker is on a door's storey is judged from a height window. The timing of the sensor's rechecks isn't recovered. |
 | Formations | The squad spawns on a ring of radius 6 world units around the spawn point. A group move spreads members over a fixed eight-slot ring. | `SpawnEntityGroupInFormation@004f5a10` and `ComputePlayerGroupCentroid@0049b770` aren't recovered. |
 | Animated tiles | One map-wide counter, one frame per tick. | Inferred from a sprite that plays the same frames, and from FreeFT. |
@@ -248,7 +248,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Multiplayer | Not part of this port. |
 | Options and credits on the front end | The title menu's entries only print a message. |
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
-| Starting turn-based by itself | Return starts and ends turn-based play, but a fight doesn't switch to it on its own when `bos.cfg`'s `game.turnBasedSingle` asks for it (`FinalizeCombatMessageFields@00611730` calls `AdvanceCombatTurnPhase@00506b30`). Ending a member's turn doesn't put them on overwatch. |
+| Ending turn-based by itself | Only Return ends turn-based play. The original also ends it when the fight is over: `World::EndCombatAndGrantSquadXP@00506fe0` is called on every death and decides with `CheckAllAttachedAITargetsValid@0050af10`, which isn't ported. Ending a member's turn doesn't put them on overwatch. |
 | Vehicle controls | The interface has no way to board or drive a vehicle. Vehicles are reachable only through `--vehicle`. A vehicle takes no turn in turn-based play: it isn't a combatant here. The original gives each vehicle a turn of its own, even in squad mode, where `AdvanceCombatTurnPhase@00506b30` leaves vehicles out of the squad's shared turn (`SetOverwatchForReadyPlayerUnits@00509480`). |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
