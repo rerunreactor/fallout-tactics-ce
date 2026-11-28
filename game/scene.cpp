@@ -4017,38 +4017,92 @@ void Scene::ResolveAttack(LiveEntity& e) {
         return;
     }
 
-    int32_t hits = 0;
-    int32_t critFlags = 0;
     if (shots > 1) {
         ResolveBurst(e, terms, shots, apBefore, ammoBefore);
-        if (!t.dead) t.aiEngaged = true;
-        return;
-    }
-    if (e.weapon.damageRadius > 0.0f) {
+    } else if (e.weapon.damageRadius > 0.0f) {
         ResolveBlast(e, t, terms, apBefore, ammoBefore);
-        if (!t.dead) t.aiEngaged = true;
-        return;
-    }
-    // `RollCriticalHitChance @0060fdf0` tests `roll <= chance / 10 + critBonus`.
-    // The bonus is the weapon's own `Critical Chance` plus the mode's plus the
-    // actor's `derived.criticalChance`.  There is NO Luck term in the dumped
-    // code: Luck reaches criticals only through that derived stat, which the
-    // shipped actors leave at zero.
-    const int32_t critBonus = e.weapon.criticalChance + mode.critBonus +
-                              e.attr.criticalChance;
-    hits = RollHits(terms.total, shots, false, critBonus, e.attr.betterCriticals != 0,
-                    CriticalWaived(t), &critFlags);
-
-    if (hits > 0) {
-        ApplyHit(e, t, hits, critFlags);
     } else {
-        // `Entity::ShotAtMissed`.
-        Logf("%s fires %s (%s) at %s: chance %d%%, MISS  [AP %.0f->%.0f, ammo %d->%d]",
-             e.label.c_str(), e.weapon.displayName.c_str(), modeName, t.label.c_str(),
-             terms.total, apBefore, e.ap, ammoBefore, e.ammo);
+        // `RollCriticalHitChance @0060fdf0` tests `roll <= chance / 10 + critBonus`.
+        // The bonus is the weapon's own `Critical Chance` plus the mode's plus
+        // the actor's `derived.criticalChance`.  There is NO Luck term in the
+        // dumped code: Luck reaches criticals only through that derived stat,
+        // which the shipped actors leave at zero.
+        const int32_t critBonus = e.weapon.criticalChance + mode.critBonus +
+                                  e.attr.criticalChance;
+        int32_t critFlags = 0;
+        const int32_t hits = RollHits(terms.total, shots, false, critBonus,
+                                      e.attr.betterCriticals != 0, CriticalWaived(t),
+                                      &critFlags);
+        if (hits > 0) {
+            ApplyHit(e, t, hits, critFlags);
+        } else {
+            // `Entity::ShotAtMissed`.
+            Logf("%s fires %s (%s) at %s: chance %d%%, MISS  [AP %.0f->%.0f, ammo %d->%d]",
+                 e.label.c_str(), e.weapon.displayName.c_str(), modeName, t.label.c_str(),
+                 terms.total, apBefore, e.ap, ammoBefore, e.ammo);
+        }
     }
     // `BroadcastHearCombatEventToNearbyEntities` -- being shot at wakes the AI.
     if (!t.dead) t.aiEngaged = true;
+    // Last, because it replaces the weapon `mode` points into.
+    if (mode.destroyOnUse && !e.unarmedHand[0]) UseUpHeldWeapon(e);
+}
+
+// ---------------------------------------------------------------------------
+// Destroy On Use (WeaponMode+0x3f): the grenades, the molotov, the powder bag,
+// the dynamite spear's throw and the brahmin's rocket.
+// `Actor::ResolveCombatMessageForAttacker @0054dc40` tests it once the attack
+// is resolved.  `Actor::Vtable333SomethingForApplyingItem @00557920` takes the
+// weapon out of the hand and puts one from a matching stack in the pack in its
+// place (`Entity::MaybeCheckIfMergeableAndMatching`, slot +0x158), and the
+// weapon entity is destroyed (its slot +0x28).  With no matching stack the
+// hand is left empty, and the unarmed attack takes it.  A thrown one (Has
+// Projectile, animation "Throw") leaves the hand the same way, as it is
+// thrown, and `CombatFX::DestructEntity @005939b0` destroys it once the
+// projectile is done; the port has no projectile, so that is now.
+//
+// So one is held and the rest are carried: mission 7's beastlords each hold
+// one boom bug and carry five more.  RECONSTRUCTION: "matching" is the same
+// `.ent` and Tag Name here; the merge test's body isn't recovered.
+// ---------------------------------------------------------------------------
+namespace {
+bool IEq(const std::string& a, const char* b);   // defined below
+}  // namespace
+
+void Scene::UseUpHeldWeapon(LiveEntity& e) {
+    const std::string used = e.weapon.displayName;
+    const std::string path = e.weapon.path;
+    const std::string tag = e.weapon.tagName;
+    for (size_t i = 0; i < e.inventory.size(); ++i) {
+        LiveEntity::InvItem& it = e.inventory[i];
+        if (it.cls != "Weapon" || !IEq(it.entPath, path.c_str()) || it.tagName != tag) continue;
+        WeaponDef w = it.weapon;
+        if (!w.valid) {
+            std::string perr;
+            const EntProto* proto = m_protos->Get(it.entPath, &perr);
+            if (proto != nullptr) ReadWeapon(proto->block.esh, &w);
+        }
+        if (!w.valid) continue;
+        if (w.path.empty()) w.path = it.entPath;
+        w.tagName = it.tagName;
+        e.weapon = w;
+        e.unarmedHand[0] = false;
+        e.ammo = w.magazine;
+        if (--it.count <= 0) e.inventory.erase(e.inventory.begin() + static_cast<long>(i));
+        int32_t left = 0;
+        for (const LiveEntity::InvItem& r : e.inventory) {
+            if (r.cls == "Weapon" && IEq(r.entPath, path.c_str()) && r.tagName == tag) {
+                left += r.count;
+            }
+        }
+        Logf("%s: %s used up; another from the pack, %d left there", e.label.c_str(),
+             used.c_str(), left);
+        return;
+    }
+    e.weapon = e.unarmedPunch;
+    e.unarmedHand[0] = e.unarmedPunch.valid;
+    e.ammo = 0;
+    Logf("%s: %s used up; none left", e.label.c_str(), used.c_str());
 }
 
 // ---------------------------------------------------------------------------
