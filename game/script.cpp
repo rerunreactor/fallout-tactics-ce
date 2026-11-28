@@ -698,7 +698,7 @@ bool MissionScript::EvaluateCondition(Scene& scene, const ScriptObj& c) {
         for (const LiveEntity& e : scene.Entities()) {
             if (!unit.empty() && e.tag == unit && scene.IsInActiveState(e) == want) return true;
         }
-        return false;
+        return scene.AnyLightTaggedInState(unit, want);
     }
 
     if (c.cls == "Timer") {

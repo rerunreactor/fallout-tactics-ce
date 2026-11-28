@@ -105,7 +105,9 @@ SceneLight BuildSceneLight(const EntityInstance& inst, const Esh* proto) {
     auto V = [&](const char* n, bool iw, float* out) {
         LightGet(mis, proto, n, iw, [&](const Esh& e, const char* nm) { return e.GetVec3(nm, out); });
     };
-    B("On", false, &L.on);
+    // Light+0x1D5, which Light's EntityStreamStruct::Serialize @0059c1c0
+    // writes as "On/Off switch".
+    B("On/Off switch", false, &L.on);
     B("Night Only", true, &L.nightOnly);
     F("Radius (meters)", true, &L.radius);
     I("Rate of change (ms)", true, &L.rateChange);
