@@ -103,6 +103,43 @@ bool EqualsCI(const std::string& a, const char* b) {
     return i == a.size() && b[i] == 0;
 }
 
+// Player::SavePlayerSectionProperties @004df310: name, i32 side, 12 bytes,
+// i32, u16, u16, then five <Group Header> 3 records, then the rest.  Only
+// the name, the side and -- out of the nested <PInfoH> -- the team id are
+// needed here, and the team id is the u16 at PInfoH payload offset 13
+// (it is Player+0x39, which GetFactionRelationValue indexes the alignment
+// matrix with; the PlayerInfo writer is in no dump, so the offset is read
+// off the shipped data, where it agrees with every player's name prefix).
+std::vector<PlayerDef> ParsePlayers(const std::vector<uint8_t>& blob) {
+    std::vector<PlayerDef> players;
+    size_t at = FindTag(blob, "<Player>");
+    size_t info = FindTag(blob, "<PInfoH>");
+    while (at != std::string::npos) {
+        Reader r(blob.data(), blob.size());
+        r.Seek(at);
+        std::string tag;
+        int32_t v = 0;
+        r.FormatToken(&tag, &v);
+        PlayerDef p;
+        p.name = r.LengthPrefixedString();
+        p.side = r.I32();
+        if (r.Failed()) break;
+        if (info != std::string::npos && info > at) {
+            Reader ir(blob.data(), blob.size());
+            ir.Seek(info);
+            std::string it;
+            int32_t iv = 0;
+            ir.FormatToken(&it, &iv);
+            ir.Seek(ir.Pos() + 13);
+            p.team = static_cast<uint16_t>(ir.I16());
+        }
+        players.push_back(p);
+        at = FindTag(blob, "<Player>", at + 1);
+        info = FindTag(blob, "<PInfoH>", info + 1);
+    }
+    return players;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -223,6 +260,13 @@ bool ReadScriptObj(Reader& r, ScriptObj* out, std::string* err) {
 
 }  // namespace
 
+std::vector<PlayerDef> MissionScript::LoadPlayers(const std::string& misPath) {
+    std::vector<uint8_t> blob;
+    std::string err;
+    if (!LoadWorldBlob(misPath, &blob, &err)) return {};
+    return ParsePlayers(blob);
+}
+
 bool MissionScript::Load(const std::string& misPath, std::string* errorOut) {
     m_path = misPath;
     std::vector<uint8_t> blob;
@@ -250,40 +294,7 @@ bool MissionScript::Load(const std::string& misPath, std::string* errorOut) {
     }
 
     // --- <Player> 8 -------------------------------------------------------
-    // Player::SavePlayerSectionProperties @004df310: name, i32 side, 12 bytes,
-    // i32, u16, u16, then five <Group Header> 3 records, then the rest.  Only
-    // the name, the side and -- out of the nested <PInfoH> -- the team id are
-    // needed here, and the team id is the u16 at PInfoH payload offset 13
-    // (it is Player+0x39, which GetFactionRelationValue indexes the alignment
-    // matrix with; the PlayerInfo writer is in no dump, so the offset is read
-    // off the shipped data, where it agrees with every player's name prefix).
-    {
-        size_t at = FindTag(blob, "<Player>");
-        size_t info = FindTag(blob, "<PInfoH>");
-        while (at != std::string::npos) {
-            Reader r(blob.data(), blob.size());
-            r.Seek(at);
-            std::string tag;
-            int32_t v = 0;
-            r.FormatToken(&tag, &v);
-            PlayerDef p;
-            p.name = r.LengthPrefixedString();
-            p.side = r.I32();
-            if (r.Failed()) break;
-            if (info != std::string::npos && info > at) {
-                Reader ir(blob.data(), blob.size());
-                ir.Seek(info);
-                std::string it;
-                int32_t iv = 0;
-                ir.FormatToken(&it, &iv);
-                ir.Seek(ir.Pos() + 13);
-                p.team = static_cast<uint16_t>(ir.I16());
-            }
-            m_players.push_back(p);
-            at = FindTag(blob, "<Player>", at + 1);
-            info = FindTag(blob, "<PInfoH>", info + 1);
-        }
-    }
+    m_players = ParsePlayers(blob);
 
     // --- <Team> 2 and the 9x9 alignment matrix ----------------------------
     // Each team is a name and five bytes.  After the ninth come the two

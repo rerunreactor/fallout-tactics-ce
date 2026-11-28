@@ -443,6 +443,32 @@ void Scene::ResolveEntities() {
         }
     }
 
+    // The squad's player.  A SpawnPoint's "Player Index" only says which player
+    // owns the point, and a record without one reads as 0, the default
+    // `Entity::ClassType::Serialize @005e3450` gives it.  Mission 7's point and
+    // every point on the nineteen random-encounter maps have none, yet their
+    // scripts give player 1, the human side, its experience and objectives.
+    // In single player `SpawnPlayerAtAvailableSpawnPoint @004f4fb0` places the
+    // human player's squad, so the squad joins the point's player when that
+    // player is human, and the map's first human player otherwise.
+    // RECONSTRUCTION: how its caller, `SpawnPlayersAtMissionStart @00637050`,
+    // picks the slot isn't traced to the end.
+    if (m_haveSpawn && (m_opt.campaignStart || !m_opt.squad.empty() ||
+                        m_opt.saveWorld != nullptr)) {
+        const std::vector<PlayerDef> players = MissionScript::LoadPlayers(m_misPath);
+        const bool spawnHuman = m_spawnPlayer >= 0 &&
+                                static_cast<size_t>(m_spawnPlayer) < players.size() &&
+                                players[static_cast<size_t>(m_spawnPlayer)].side == 2;
+        if (!spawnHuman) {
+            for (size_t i = 0; i < players.size(); ++i) {
+                if (players[i].side == 2) {
+                    m_spawnPlayer = static_cast<int32_t>(i);
+                    break;
+                }
+            }
+        }
+    }
+
     // --squad: the campaign roster the .mis does not carry.  PORTED from
     // mapview/main.cpp step 1c; the formation itself is INVENTED there and is
     // still invented here (SpawnEntityGroupInFormation @004f5a10 is a call site
