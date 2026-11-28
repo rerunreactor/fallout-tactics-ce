@@ -752,10 +752,25 @@ bool MissionScript::EvaluateCondition(Scene& scene, const ScriptObj& c) {
 
     if (c.cls == "Main Actor Alive") {
         // `ConditionObjDudeAlive::EvaluateDudeAliveCondition @00695460`:
-        // player 1's first actor -- the squad leader -- when that player is
-        // human, asked `IsAlive` (vtable +0x480).  Its own properties are unused.
-        const std::vector<int32_t>& squad = scene.Squad();
-        return !squad.empty() && !scene.Entities()[static_cast<size_t>(squad.front())].dead;
+        // player 1, only when that player is human (`UnknownRelatedToPlayerType
+        // @004e0110`), and its first actor (`GetNthActorInList(0) @004df6e0`),
+        // asked `IsLegalTarget` (vtable +0x480): alive.  Anything else, or
+        // the world flag at +0x7c9 that the port never sets, is false.  Its
+        // own properties are unused.  The spawner files the squad into that
+        // list by portrait slot (`InsertEntityIntoGUISlotOrderedList
+        // @004df940`), so the first is the squad's leader: the first squad
+        // member that is player 1's.  A player 1 without one falls to its
+        // first actor in the map.
+        if (m_players.size() < 2 || m_players[1].side != 2) return false;
+        const std::vector<LiveEntity>& es = scene.Entities();
+        for (const int32_t i : scene.Squad()) {
+            const LiveEntity& e = es[static_cast<size_t>(i)];
+            if (e.playerIndex == 1) return !e.dead;
+        }
+        for (const LiveEntity& e : es) {
+            if (e.isActor && e.playerIndex == 1) return !e.dead;
+        }
+        return false;
     }
 
     if (c.cls == "Skill Use Occured") {
