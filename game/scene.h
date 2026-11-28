@@ -683,7 +683,7 @@ public:
     // `target` right now, through the same `RollHits` the live path uses, and
     // report how many landed.  Nothing is damaged and no AP or ammo is spent.
     bool HitRateTest(int32_t attacker, int32_t target, int32_t n, HitTerms* terms,
-                     int64_t* hits, int64_t* shots);
+                     int64_t* hits, int64_t* shots, int64_t* crits = nullptr);
     // Debug: one line per combatant.
     std::string TraceCombat() const;
     // The blood decals CombatFX spawns; drawn under the entities.
@@ -1153,12 +1153,15 @@ private:
     // Actor::ReloadActiveWeaponWithAnyAmmo @0054ec40.
     bool ReloadWeapon(LiveEntity& e);
     int32_t RollHits(int32_t chance, int32_t shots, bool burst, int32_t critBonus,
-                     bool betterCriticals, int32_t* critFlagsOut);
+                     bool betterCriticals, bool critWaived, int32_t* critFlagsOut);
+    // World+0x42b's waiver: no critical on a target without a BaseAI while the
+    // world clock reads under three game days.  See RollHits.
+    bool CriticalWaived(const LiveEntity& target) const;
     // ResolveBurstAttackTargets @00614ac0: the shot allotment across the cone.
     void ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t shots,
                       float apBefore, int32_t ammoBefore);
     // @0061a420's critical roll for one burst target; its critical flags.
-    int32_t RollBurstCritical(const LiveEntity& e, int32_t chance);
+    int32_t RollBurstCritical(const LiveEntity& e, const LiveEntity& target, int32_t chance);
     // ApplyRadiusDamageToTarget + Actor::ApplyAttackResultToEntity + ApplyDamage.
     void ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags);
     void KillEntity(LiveEntity& e, const std::string& damageType, int32_t damage, int32_t hits);
