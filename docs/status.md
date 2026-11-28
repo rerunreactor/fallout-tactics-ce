@@ -241,7 +241,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Options and credits on the front end | The title menu's entries only print a message. |
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
 | Starting turn-based by itself | Return starts and ends turn-based play, but a fight doesn't switch to it on its own when `bos.cfg`'s `game.turnBasedSingle` asks for it (`FinalizeCombatMessageFields@00611730` calls `AdvanceCombatTurnPhase@00506b30`). Ending a member's turn doesn't put them on overwatch. |
-| Vehicle controls | The interface has no way to board or drive a vehicle. Vehicles are reachable only through `--vehicle`. |
+| Vehicle controls | The interface has no way to board or drive a vehicle. Vehicles are reachable only through `--vehicle`. A vehicle takes no turn in turn-based play: it isn't a combatant here. The original gives each vehicle a turn of its own, even in squad mode, where `AdvanceCombatTurnPhase@00506b30` leaves vehicles out of the squad's shared turn (`SetOverwatchForReadyPlayerUnits@00509480`). |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
