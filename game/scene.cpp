@@ -3496,6 +3496,18 @@ int32_t Scene::ScriptSetActivationState(const std::string& tag, bool on) {
             // it is.  Going off, it also alerts its player's controller (see
             // UseAlarm), which isn't modelled.
             if (!e.broken) e.activeState = on;
+        } else if (e.className == "ScienceSwitch") {
+            // `ScienceSwitch::SetActivationState @005bb150`: unless the
+            // console is destroyed (`IsLegalTarget`, which always holds
+            // here), it stores the flag, plays the switch's sound for on or
+            // off, and shows "default" when on and "off" when off.  The
+            // shipped console sprites have only "default", which stays.
+            // Turning off also acts on the entity at ScienceSwitch+0x18f,
+            // which isn't modelled, as in UseScienceSwitch.
+            e.activeState = on;
+            PlaySwitchSound(e, on);
+            e.action = on ? "default" : "off";
+            SetAnimationType(e, e.action);
         } else if (e.className == "PowerNode" ||
                    (FindActivationProperty(e.className) != nullptr && e.className != "Switch")) {
             // Their setters store the flag; what else each does (a light's
@@ -7739,7 +7751,13 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
             // A second use closes it.
             t.action = "Closing";
             t.isOpen = false;
-            SetAnimationType(t, "Closing");
+            if (!SetAnimationType(t, "Closing")) {
+                // No "Closing" art: the sequence ends at once, with what
+                // FinishedAnimationSequenceMaybe does at its end.
+                t.action = "Closed";
+                t.activeState = false;
+                SetAnimationType(t, "Closed");
+            }
             if (m_lootTarget == target) CloseLoot();
             return true;
         }
@@ -7752,8 +7770,13 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
             t.openWhenAnimDone = true;
             t.nextThinkMs = m_ticks * kTickMs;
         } else {
+            // No "Opening" art (mission 23's footlocker): the sequence ends
+            // at once, with what FinishedAnimationSequenceMaybe does at its
+            // end, the activation flag included.
             t.action = "Opened";
             t.isOpen = true;
+            t.activeState = true;
+            SetAnimationType(t, "Opened");
             m_lootTarget = target;
             m_lootActor = actor;
             if (openedLoot != nullptr) *openedLoot = true;
@@ -7876,22 +7899,19 @@ bool Scene::UseSwitch(int32_t actor, int32_t target, std::string* whyNot) {
             SetAnimationType(o, o.action);
         }
         // Lights, and the classes not listed, keep `Entity::MaybeUseEntity`,
-        // which does nothing.
+        // which does nothing.  Another switch sharing the tag would answer
+        // through its own `Switch::MaybeUseEntity`, which tests the user's
+        // reach to itself even then (`CheckIfTargetInReachableRange`,
+        // `use_code |= 0x100`), so it changes only for a user within reach
+        // of both, and a console wants the Science skill.  No two switches
+        // share a tag on the shipped maps, so the port leaves them alone.
     }
     // A "Brain Extractor" switch also records the actor in the world
     // (World+0x513).  Nothing the port runs reads that, so it isn't kept.
 
-    // `Switch::SoundRelated1 @005bcca0`: "sound/game/" + Sound Type + Open
-    // when turning on, Close when turning off -- Granted and Denied for
-    // "terminalAccess" -- and nothing for an empty type or "none".  It
-    // plays on channel 6.
+    // The switch's sound (`Switch::SoundRelated1 @005bcca0`), on channel 6.
     const bool wasOn = t.activeState;
-    if (!t.useSound.empty() && !IEq(t.useSound, "none")) {
-        const bool terminal = IEq(t.useSound, "terminalAccess");
-        const char* suffix = wasOn ? (terminal ? "Denied" : "Close")
-                                   : (terminal ? "Granted" : "Open");
-        PlaySoundStem(t, "sound/game/" + t.useSound + suffix, kChanSpeech, "switch");
-    }
+    PlaySwitchSound(t, !wasOn);
     // The lever: Opening when it goes on, Closing when it goes off.  The
     // state flips now; FinishedAnimationSequence brings the lever to rest.
     t.action = wasOn ? "Closing" : "Opening";
@@ -7905,6 +7925,14 @@ bool Scene::UseSwitch(int32_t actor, int32_t target, std::string* whyNot) {
     Logf("%s turns %s %s.", m_entities[static_cast<size_t>(actor)].ShownName().c_str(),
          t.label.c_str(), t.activeState ? "on" : "off");
     return true;
+}
+
+void Scene::PlaySwitchSound(const LiveEntity& t, bool turningOn) {
+    if (t.useSound.empty() || IEq(t.useSound, "none")) return;
+    const bool terminal = IEq(t.useSound, "terminalAccess");
+    const char* suffix = turningOn ? (terminal ? "Granted" : "Open")
+                                   : (terminal ? "Denied" : "Close");
+    PlaySoundStem(t, "sound/game/" + t.useSound + suffix, kChanSpeech, "switch");
 }
 
 // `Alarm::MaybeUseEntity @005aa560`.

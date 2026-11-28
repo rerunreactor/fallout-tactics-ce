@@ -1138,6 +1138,10 @@ private:
     // `Door::SoundRelated1 @005b0850` for its three lock sounds.
     enum class DoorLockSound { kRattle, kUnlocked, kPicked };
     void PlayDoorLockSound(const LiveEntity& e, DoorLockSound which);
+    // `Switch::SoundRelated1 @005bcca0`: "sound/game/" + Sound Type + Open
+    // when turning on, Close when turning off -- Granted and Denied for
+    // "terminalAccess" -- and nothing for an empty type or "none".
+    void PlaySwitchSound(const LiveEntity& t, bool turningOn);
     // MILESTONE 17: `Inventory::AddToInventory @005b4030` plus
     // `Collectable::MergeEntities @005c1910` -- an identical stack merges.
     void AddToInventory(LiveEntity& e, const LiveEntity::InvItem& item);
