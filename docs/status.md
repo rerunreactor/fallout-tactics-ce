@@ -223,9 +223,9 @@ There are no fades, no pitch variation, no music overlays and no vehicle engine 
 
 Our writer differs from the original's in these ways:
 
-- **Mission script state isn't saved or restored.** The script sections are copied from the map. When any save loads, ours or the original's, the mission's script restarts from the map's initial state.
+- **Mission script state isn't saved or restored.** The script sections are copied from the map. When any save loads, ours or the original's, the mission's script restarts from the map's initial state, so a trigger that had already fired can fire again, such as one that counts what the squad carries.
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
-- **The backpack** is kept in a block after the save's file list, not as inventory entities.
+- **The backpack and the squad's experience** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores both to the squad, and the levels follow from the experience.
 - **World-state fields** in `<sgd>` are written as zeros, apart from the clocks and the tick count.
 - **The world-map fog** is written as all zeros.
 - **The movie queue** is written empty.
