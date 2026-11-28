@@ -2750,8 +2750,8 @@ void Scene::PlayDoorLockSound(const LiveEntity& e, DoorLockSound which) {
 // How a door opens and closes by itself.
 //  - A door with "Sensor Open" runs `Door::Door_UpdateProximityAutoOpenTimer
 //    @005b2b60` from `Door::DoEngineThink @005b00b0`: unless it is locked,
-//    it opens while something is within "Sensor Range" (the distance less
-//    half the two boxes' summed x+z extents) and closes when nothing is.
+//    it opens while a living actor is within "Sensor Range" (the distance
+//    less half the two boxes' summed x+z extents) and closes when none is.
 //    The original rechecks on a timer that grows with the distance; this
 //    checks every tick.
 //  - Any other door does nothing by itself.  A walker opens it by walking
@@ -2769,7 +2769,12 @@ void Scene::DoorThink(LiveEntity& e) {
         const float doorHalf =
             static_cast<float>(e.bbox[0] + e.bbox[2]) * 0.5f * kWorldToMetres * 0.5f;
         for (const LiveEntity& a : m_entities) {
-            if (!a.isActor) {
+            // The sensor's search (`InitEntitySearchFilter @004e3fd0`, mode
+            // 4, run by `FindEntityInPlayerListByFilterMode @004e4270`) takes
+            // every player's entities but keeps only legal targets, and
+            // `Actor::IsLegalTarget @0056df50` wants hit points above 0 and an
+            // action other than "Death".  So a corpse doesn't hold a door open.
+            if (!a.isActor || a.dead) {
                 continue;
             }
             const float dx = e.wpos[0] - a.wpos[0];
