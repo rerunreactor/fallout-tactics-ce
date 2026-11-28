@@ -2625,13 +2625,19 @@ void Scene::StepMovement(LiveEntity& e) {
         const int32_t nz = static_cast<int32_t>(std::lround(pos[2] * kEntityWorldScale));
         const bool steps = nx != e.world[0] || nz != e.world[2];
         // A shut door blocks the step like any other box.  `Actor::Move
-        // @0055ba20` offers such a step to the actor's BaseAI first, and
+        // @0055ba20` offers such a step to the actor's BaseAI first, when it
+        // has one (`IsAttachedBaseAIMaybe`, vtable +0xfc), and
         // `BaseAI::BaseAIMaybeOpenDoorRelated @00525730` has the actor use
         // the door (`Door::MaybeUseEntity @005af330`) when it is shut,
         // unlocked and in reach and the walker's race opens doors.  A use
         // that works stops the walker: `Actor::StopMovement(1) @0055cf90`
         // drops the path, so the door opens and the walker waits in front of
-        // it.  Anything else is an ordinary blocked step.  The path search
+        // it.  The squad never gets this: its attached AI is a SentryAI
+        // (`CreateSentryAIForSelectedEntities @004e0130`), whose `IsBaseAI`
+        // is false and whose slot +0x2b0 is the do-nothing
+        // `Entity::BaseAIMaybeOpenDoorRelated`.  A squad member opens a door
+        // by using it, as a click on the door does.  Here an actor has a
+        // BaseAI when the map gives it a <baseAI> record.  The path search
         // itself goes through an unlocked door (`DirSearch::
         // TestVisibilityAndCount @005115b0` skips one), as the nav grid does.
         const int32_t door = steps && e.isActor && !e.isVehicle ? DoorInStep(e, nx, nz) : -1;
@@ -2639,14 +2645,24 @@ void Scene::StepMovement(LiveEntity& e) {
             const LiveEntity& d = m_entities[static_cast<size_t>(door)];
             const int32_t self = static_cast<int32_t>(&e - m_entities.data());
             std::string why;
-            if (RaceOpensDoors(e.raceType) && !d.isLocked && CanReachToUse(e, d) &&
-                UseEntity(self, door, &why, nullptr)) {
+            if (e.ai >= 0 && RaceOpensDoors(e.raceType) && !d.isLocked &&
+                CanReachToUse(e, d) && UseEntity(self, door, &why, nullptr)) {
                 e.moving = false;
                 e.path.clear();
                 e.blockedTicks = 0;
                 SelectDestinationAnimationState(e);
                 return;
             }
+            // A walker that doesn't open the door stops in front of it.
+            // RECONSTRUCTION: `Actor::Move` replans around a blocker it keeps
+            // meeting (`UpdatePathSearchStateForMove @00534c20`) and stops
+            // when that finds no way; the search here would only lead back
+            // through the same door, so the walk ends at once.
+            e.moving = false;
+            e.path.clear();
+            e.blockedTicks = 0;
+            SelectDestinationAnimationState(e);
+            return;
         }
         if (steps && (door >= 0 || !ActorBoxFree(e, nx, nz, false))) {
             ++e.blockedTicks;
