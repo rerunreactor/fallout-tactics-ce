@@ -737,6 +737,18 @@ void RunOrders() {
             const bool ok = g.scenep->GiveItemByPath(idx, path, -1, n, &why);
             std::printf("frame %lld: give %d %s x%d: %s\n", (long long)g.frameNo, idx,
                         path.c_str(), n, ok ? "ok" : why.c_str());
+        } else if (what == "equip") {
+            // "<entity>,<ent path>" -- put a weapon in i's first hand, in place
+            // of whatever it holds, through the same `Scene::ForceEquipByPath`
+            // `--hitcalc` uses.
+            const size_t c1b = arg.find(',');
+            const int32_t idx = static_cast<int32_t>(std::atoll(arg.c_str()));
+            const std::string path =
+                c1b == std::string::npos ? std::string() : arg.substr(c1b + 1);
+            std::string why;
+            const bool ok = g.scenep->ForceEquipByPath(idx, path, &why);
+            std::printf("frame %lld: equip %d %s: %s\n", (long long)g.frameNo, idx, path.c_str(),
+                        ok ? "ok" : why.c_str());
         } else if (what == "hurt") {
             // "<entity>,<hp>" -- set an actor's hit points, so the healing
             // skills have something to heal.
@@ -3266,6 +3278,7 @@ void Usage() {
                  "  --skill N:<name>[,i]                   use a skilldex skill (order 0x16)\n"
                  "  --run-mode 0|1|2                       bos.cfg game.runMode: walk/smart/run\n"
                  "  --give N:i,<ent path>[,count]          put an item in i's pack   [test]\n"
+                 "  --equip N:i,<ent path>                 put a weapon in i's hand  [test]\n"
                  "  --hurt N:i,<hp>                        set i's hit points        [test]\n"
                  "  --cursor N:i | N:x,y                   name the cursor over an entity\n"
                  "  --loot-take N:i / --loot-put N:i       move a row between the loot halves\n"
@@ -3555,8 +3568,8 @@ static int RunGame(int argc, char** argv) {
             }
             const std::string verb = (a == "--seed-at") ? "seed" : a.substr(2);
             g.orders.push_back(v.substr(0, c + 1) + verb + ":" + v.substr(c + 1));
-        } else if (a == "--talk" || a == "--skill" || a == "--give" || a == "--hurt" ||
-                   a == "--cursor") {
+        } else if (a == "--talk" || a == "--skill" || a == "--give" || a == "--equip" ||
+                   a == "--hurt" || a == "--cursor") {
             const std::string v = next(a.c_str());
             const size_t c = v.find(':');
             if (c == std::string::npos) {

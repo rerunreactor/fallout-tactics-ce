@@ -234,6 +234,7 @@ These are for tests only:
 - `--place N:i,x,z`
 - `--hittest N:target,count`
 - `--give N:i,<ent path>[,count]`
+- `--equip N:i,<ent path>`, which puts a weapon in the first hand, in place of what it holds
 - `--hurt N:i,<hp>`
 - `--teleport N:<tag>,x,z`
 - `--kill N:<tag>`
