@@ -98,7 +98,7 @@ struct SceneLight {
     float dir[3] = {0.0f, 0.0f, 1.0f};      // EntityMembers.pad2d[3..5], the arc axis
 
     // Registered properties, with Light::Serialize's compile-time defaults.
-    bool on = true;                 // "On"                    +0x1D5  default 1
+    bool on = true;                 // "On/Off switch"         +0x1D5  default 1
     bool nightOnly = false;         // "Night Only"            +0x1D6  default 0
     float radius = 2.0f;            // "Radius (meters)"       +0x1D7  default 2.0
     int32_t rateChange = 0;         // "Rate of change (ms)"   +0x1DB  default 0

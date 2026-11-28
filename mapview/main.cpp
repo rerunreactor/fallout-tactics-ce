@@ -534,7 +534,7 @@ struct RenderOptions {
 // .ent prototype wins):
 //
 //   name                          field   default   type  flags
-//   "On"                          +0x1D5  true       1     2    prototype
+//   "On/Off switch"               +0x1D5  true       1     2    prototype
 //   "Night Only"                  +0x1D6  false      1     1    instance
 //   "Radius (meters)"             +0x1D7  2.0f       2     3    instance
 //   "Rate of change (ms)"         +0x1DB  0          3     3    instance
@@ -555,13 +555,14 @@ struct RenderOptions {
 // maps and 868 Light entities the census is Color1 and "Rate of change (ms)"
 // on every one, "Radius (meters)" on 788, "Night Only" on 498, "Intensity
 // string (a-z)" on 207, "High Bound" 158, "Low Bound" 122, "Arc (degrees)" 80,
-// "Use Arc" 46.  "On", "Repeating light intenstity", "Use Color2", "Color2",
+// "Use Arc" 46.  "On/Off switch", "Repeating light intenstity", "Use Color2", "Color2",
 // "Use Fog" and "Fog Alpha" never appear, so those six are always the
 // compile-time defaults above.  Two consequences worth stating up front:
 // `Use Fog` is false everywhere, so every shipped light lands in
-// World::GatherVisibleLights' FIRST list and none in the fog list; and `On`
-// is true everywhere, which makes `Night Only` inert (the gate is
-// `on || (nightOnly && dark)`, not `nightOnly ? dark : on`).
+// World::GatherVisibleLights' FIRST list and none in the fog list; and `On/Off
+// switch` is true everywhere at load, which makes `Night Only` inert until a
+// mission script switches the light off (the gate is `on || (nightOnly &&
+// dark)`, not `nightOnly ? dark : on`).
 struct LightPropSpec {
     const char* name;
     bool instanceWins;

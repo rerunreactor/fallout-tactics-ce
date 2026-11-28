@@ -854,8 +854,11 @@ public:
     // override it; every other class answers false.
     bool IsInActiveState(const LiveEntity& e) const;
     // ActionObjectScriptState: `SetActivationState` (vtable +0x7d4) on every
-    // entity carrying `tag`.  Returns how many carry it.
+    // entity carrying `tag`, lights included.  Returns how many carry it.
     int32_t ScriptSetActivationState(const std::string& tag, bool on);
+    // Whether a light carrying `tag` is on (`on`) or off.  Lights aren't
+    // scene entities, so ConditionObjectScriptState asks them apart.
+    bool AnyLightTaggedInState(const std::string& tag, bool on) const;
     // ActionLockDoor: `SetLockedState` (vtable +0x7e0) on every entity
     // carrying `tag`.  Only a Door overrides it.  Returns how many doors
     // carry the tag.
@@ -1250,6 +1253,7 @@ private:
     SceneLighting m_scene;
     std::vector<int32_t> m_lightRate;      // "Rate of change (ms)" per light
     std::vector<int64_t> m_lightAccum;
+    std::vector<std::string> m_lightTags;  // "Tag Name" per light
 
     std::unordered_map<uint64_t, Bitmap> m_imageCache;   // raw decoded layers
     // MILESTONE 18: one composited `guibig`/`guismall` icon per (sprite, size).

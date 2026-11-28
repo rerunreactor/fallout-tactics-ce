@@ -241,6 +241,9 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
         SceneLight L = BuildSceneLight(e, protoEsh);
         m_lightRate.push_back(L.rateChange);
         m_lightAccum.push_back(0);
+        std::string tag = e.tagName;
+        if (tag.empty() && protoEsh != nullptr) protoEsh->GetString("Tag Name", &tag);
+        m_lightTags.push_back(tag);
         m_scene.lights.push_back(std::move(L));
     }
 
@@ -3505,7 +3508,24 @@ int32_t Scene::ScriptSetActivationState(const std::string& tag, bool on) {
         // other class: no shipped script sets them, and the base class's
         // setter does nothing.
     }
+    // `Light::SetActivationState @0059d430` stores the flag at Light+0x1d5,
+    // the one the renderer tests (`SceneLight::Active`), so the light goes
+    // on or off.  Mission 5 starts with its halls dark this way, and its
+    // switches light them.
+    for (size_t i = 0; i < m_scene.lights.size(); ++i) {
+        if (tag.empty() || m_lightTags[i] != tag) continue;
+        ++count;
+        m_scene.lights[i].on = on;
+    }
     return count;
+}
+
+bool Scene::AnyLightTaggedInState(const std::string& tag, bool on) const {
+    // `Light::IsInActiveState @0059d440` answers Light+0x1d5.
+    for (size_t i = 0; i < m_scene.lights.size(); ++i) {
+        if (!tag.empty() && m_lightTags[i] == tag && m_scene.lights[i].on == on) return true;
+    }
+    return false;
 }
 
 int32_t Scene::ScriptLockDoors(const std::string& tag, bool locked) {
