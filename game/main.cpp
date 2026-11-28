@@ -3209,7 +3209,9 @@ void Usage() {
                  "\n  -- milestone 11 --\n"
                  "  --ai-dump                              dump the parsed AI layer and exit\n"
                  "  --difficulty 0..4|easy|normal|hard     `{game.difficulty}` from bos.cfg\n"
-                 "                                         (0 easy .. 4); default: bos.cfg's\n"
+                 "                                         (0 easy .. 4, any other number is\n"
+                 "                                         normal); x<m> sets the multiplier\n"
+                 "                                         itself; default: bos.cfg's\n"
                  "  --weapon-dump [substr]                 every weapon .ent: Display Name,\n"
                  "                                         damage band, ammo and modes\n"
                  "  --ent-props <path>                     every property of one .ent\n"                 "  --entities [--stats]                   dump every combatant as an ENT record\n"
@@ -3962,22 +3964,32 @@ static int RunGame(int argc, char** argv) {
         // outright when `WorldGlobal->flag_for_time` is set.)
         // `--difficulty` therefore takes the setting's own index, and wins
         // over bos.cfg's; `easy`, `normal` and `hard` are aliases for 0, 1 and
-        // 2, and a bare number is taken as the table value itself for
-        // experiments.  The original's out-of-range index falls to 1.0.
+        // 2.  Any whole number is an index, as bos.cfg's is.  The original
+        // tests it unsigned against 4 (`ja`), so a negative or larger one
+        // falls to 1.0.  `x<m>` sets the table value itself, for experiments.
         static const float kDifficultyTable[5] = {0.7f, 1.0f, 1.3f, 2.0f, 5.0f};
         float dm = 1.0f;
-        int idx = -1;
-        if (difficulty.empty() || difficulty == "normal") idx = 1;
-        else if (difficulty == "easy") idx = 0;
-        else if (difficulty == "hard") idx = 2;
-        else if (difficulty.size() == 1 && difficulty[0] >= '0' && difficulty[0] <= '4')
-            idx = difficulty[0] - '0';
-        if (idx >= 0) {
-            dm = kDifficultyTable[idx];
+        if (difficulty.empty() || difficulty == "normal") {
+            dm = kDifficultyTable[1];
+        } else if (difficulty == "easy") {
+            dm = kDifficultyTable[0];
+        } else if (difficulty == "hard") {
+            dm = kDifficultyTable[2];
+        } else if (difficulty[0] == 'x') {
+            dm = static_cast<float>(std::atof(difficulty.c_str() + 1));
+            if (dm <= 0.0f) dm = 1.0f;
         } else {
-            dm = static_cast<float>(std::atof(difficulty.c_str()));
+            char* end = nullptr;
+            const long idx = std::strtol(difficulty.c_str(), &end, 10);
+            if (end == difficulty.c_str() || *end != '\0') {
+                std::fprintf(stderr,
+                             "--difficulty %s: not 0..4, easy, normal, hard or x<multiplier>; "
+                             "using normal\n",
+                             difficulty.c_str());
+            } else if (idx >= 0 && idx <= 4) {
+                dm = kDifficultyTable[idx];
+            }
         }
-        if (dm <= 0.0f) dm = 1.0f;
         g.difficulty = dm;
         g.scenep->SetDifficultyMultiplier(dm);
     }

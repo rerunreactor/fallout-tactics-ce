@@ -135,7 +135,7 @@ FOT_ASSETS="/path/to/Fallout Tactics/core" python3 difftest/compare.py session-2
 |---|---|---|
 | `--mission <path>` | `campaigns/missions/core/mission01.mis` | The map to replay against. |
 | `--squad <ent,...>` | the first pregenerated character and two recruits | The squad `fotgame` places. It has to include every attacker you want replayed. |
-| `--difficulty <d>` | `auto` | Read it from the session's `DIFF` record. Otherwise `0`–`4`, `easy`, `normal`, `hard`, or a multiplier. |
+| `--difficulty <d>` | `auto` | Read it from the session's `DIFF` record. Otherwise `0`–`4`, `easy`, `normal`, `hard`, or `x<m>` for the multiplier `m`. |
 | `--limit N` | 24 | How many `HIT` groups to replay. |
 | `--min-count N` | 3 | The smallest group worth replaying. |
 | `--fotgame <path>` | the build's own | The `fotgame` binary to replay through. |
