@@ -1063,6 +1063,23 @@ void RefreshSaveSlots() {
     if (g.camUi->m_slotSel >= static_cast<int>(g.camUi->m_slots.size())) g.camUi->m_slotSel = 0;
 }
 
+// The deployed roster member a squad entity is, by its `.ent` path.  A
+// restored mission rebuilds the squad in its records' order, so position in
+// the squad can't pair them.
+RosterMember* RosterMemberFor(const LiveEntity& e) {
+    auto samePath = [](const std::string& a, const std::string& b) {
+        return a.size() == b.size() &&
+               std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+                   return std::tolower(static_cast<unsigned char>(x)) ==
+                          std::tolower(static_cast<unsigned char>(y));
+               });
+    };
+    for (RosterMember& m : g.camp.roster) {
+        if (m.inSquad && samePath(m.entPath, e.entPath)) return &m;
+    }
+    return nullptr;
+}
+
 // Copy the roster's carried state onto the entities the map just spawned.
 void ApplyRosterToScene() {
     const std::vector<std::string> deployed = g.camp.DeployedPaths();
@@ -1100,45 +1117,76 @@ void ApplyRosterToScene() {
     }
 }
 
-// The other direction, at the debrief.
-void HarvestRosterFromScene() {
-    const std::vector<std::string> deployed = g.camp.DeployedPaths();
-    const std::vector<LiveEntity>& ents = g.scenep->Entities();
-    const std::vector<int32_t>& squad = g.scenep->Squad();
-    // Every member already has the mission's experience: `ActionAddExperience`
-    // gives each of the player's actors the whole amount (see the script).
-    for (size_t i = 0; i < squad.size() && i < deployed.size(); ++i) {
-        const LiveEntity& e = ents[static_cast<size_t>(squad[i])];
-        for (RosterMember& m : g.camp.roster) {
-            if (m.entPath != deployed[i] || !m.inSquad) continue;
-            m.hp = e.dead ? 0 : e.hp;
-            m.maxHp = e.maxHp;
-            m.dead = e.dead;
-            m.xp = e.attr.experience;
-            m.displayName = e.displayName;
-            m.rank = e.rank;
-            m.hand1 = e.weapon.valid ? e.weapon.path : std::string();
-            m.hand2 = e.weapon2.valid ? e.weapon2.path : std::string();
-            m.armour = e.armour.path;
-            m.ammo = e.ammo;
-            m.inventory.clear();
-            for (const LiveEntity::InvItem& it : e.inventory) {
-                RosterItem r;
-                r.cls = it.cls;
-                r.displayName = it.displayName;
-                r.itemType = it.itemType;
-                r.entPath = it.entPath;
-                r.spritePath = it.spritePath;
-                r.tagName = it.tagName;
-                r.count = it.count;
-                m.inventory.push_back(r);
-            }
-            // `GetLevelForXPAmount @00607950`, the ladder `Actor::GrantXP`
-            // levels by.
-            m.level = game::LevelForExperience(m.xp);
-            break;
+// A restored mission brings the squad back out of its world save, with their
+// positions, hands and armour.  That save keeps only each actor's current hit
+// and action points (`Scene::WriteWorldSave`), so each member's experience,
+// and the levels it bought, comes back from the roster, as at a mission's
+// start, and so does the backpack.  The roster was harvested from the scene
+// when the save was made.  The hit points the member had then stand: the
+// grant raises them with each level, and the loader caps them at the
+// unlevelled maximum.
+void ApplyRosterToRestoredSquad() {
+    std::vector<LiveEntity>& ents = g.scenep->EntitiesMut();
+    for (const int32_t idx : g.scenep->Squad()) {
+        LiveEntity& e = ents[static_cast<size_t>(idx)];
+        const RosterMember* m = RosterMemberFor(e);
+        if (m == nullptr) continue;
+        if (m->xp > e.attr.experience) {
+            g.scenep->GrantExperience(idx, m->xp - e.attr.experience, false);
+        }
+        e.xp = e.attr.experience;
+        e.level = game::LevelForExperience(e.attr.experience);
+        if (!e.dead && m->hp > 0) e.hp = std::min(m->hp, e.maxHp);
+        std::string why;
+        for (const RosterItem& it : m->inventory) {
+            g.scenep->GiveItemByPath(idx, it.entPath, -1, it.count, &why, it.tagName);
         }
     }
+    g.scenep->RefreshAmmoReserves();
+}
+
+// Copy each deployed member's carried state off the scene into the roster:
+// at the debrief, and when a mission is saved.
+void HarvestSquadIntoRoster() {
+    const std::vector<LiveEntity>& ents = g.scenep->Entities();
+    for (const int32_t idx : g.scenep->Squad()) {
+        const LiveEntity& e = ents[static_cast<size_t>(idx)];
+        RosterMember* mp = RosterMemberFor(e);
+        if (mp == nullptr) continue;
+        RosterMember& m = *mp;
+        m.hp = e.dead ? 0 : e.hp;
+        m.maxHp = e.maxHp;
+        m.dead = e.dead;
+        m.xp = e.attr.experience;
+        m.displayName = e.displayName;
+        m.rank = e.rank;
+        m.hand1 = e.weapon.valid ? e.weapon.path : std::string();
+        m.hand2 = e.weapon2.valid ? e.weapon2.path : std::string();
+        m.armour = e.armour.path;
+        m.ammo = e.ammo;
+        m.inventory.clear();
+        for (const LiveEntity::InvItem& it : e.inventory) {
+            RosterItem r;
+            r.cls = it.cls;
+            r.displayName = it.displayName;
+            r.itemType = it.itemType;
+            r.entPath = it.entPath;
+            r.spritePath = it.spritePath;
+            r.tagName = it.tagName;
+            r.count = it.count;
+            m.inventory.push_back(r);
+        }
+        // `GetLevelForXPAmount @00607950`, the ladder `Actor::GrantXP`
+        // levels by.
+        m.level = game::LevelForExperience(m.xp);
+    }
+}
+
+// The other direction, at the debrief.
+void HarvestRosterFromScene() {
+    // Every member already has the mission's experience: `ActionAddExperience`
+    // gives each of the player's actors the whole amount (see the script).
+    HarvestSquadIntoRoster();
     g.camp.reputation += g.scenep->Script().Reputation();
     for (const auto& kv : g.scenep->Script().CVars()) {
         g.camp.SetVar(kv.first, kv.second);
@@ -1626,7 +1674,11 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     g.scenep = g.sceneOwn.get();
     g.scenep->SeedRng(g.camp.rng ? g.camp.rng : 1);
     g.scenep->Script().SetCarriedReputation(g.camp.reputation);
-    if (!restoring) ApplyRosterToScene();
+    if (restoring) {
+        ApplyRosterToRestoredSquad();
+    } else {
+        ApplyRosterToScene();
+    }
     (void)extraSpawn;   // the encounter force is spawned by the map's own script
     g.camMission = misPath;
     g.camMissionCore = coreIndex;
@@ -1877,6 +1929,9 @@ void SaveMissionSnapshot() {
         g.camp.missionBlob.clear();
         return;
     }
+    // What the world save leaves out of the squad -- experience and the
+    // backpack -- goes in the roster, which the same file carries.
+    HarvestSquadIntoRoster();
     // `Campaign::SaveMissionToCampaign @006a0020` names the blob
     // `<missionBaseName>.sav` in the campaign scratch directory, and
     // `Campaign::MatchesMissionName @006a0a10` is what accepts it back.
@@ -2435,10 +2490,11 @@ void RunCamScript() {
                 const std::vector<int32_t>& sq = g.scenep->Squad();
                 for (size_t k = 0; k < sq.size(); ++k) {
                     const LiveEntity& e = es[static_cast<size_t>(sq[k])];
-                    std::printf("STATE unit %zu %s at %d,%d,%d hp=%d dead=%d ammo=%d w=%s\n", k,
-                                e.label.c_str(), e.world[0], e.world[1], e.world[2], e.hp,
-                                e.dead ? 1 : 0, e.ammo,
-                                e.weapon.valid ? e.weapon.path.c_str() : "-");
+                    std::printf("STATE unit %zu %s at %d,%d,%d hp=%d/%d xp=%d lvl=%d dead=%d "
+                                "ammo=%d w=%s pack=%zu\n",
+                                k, e.label.c_str(), e.world[0], e.world[1], e.world[2], e.hp,
+                                e.maxHp, e.attr.experience, e.level, e.dead ? 1 : 0, e.ammo,
+                                e.weapon.valid ? e.weapon.path.c_str() : "-", e.inventory.size());
                 }
                 std::printf("STATE objectives %zu exitgrids %d\n",
                             g.scenep->Script().Objectives().size(),
