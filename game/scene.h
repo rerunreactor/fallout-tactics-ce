@@ -710,9 +710,11 @@ public:
     // quartermaster does; `WBarterTable::PrepareBarterTransactionData
     // @004558a0` walks the same inventory list on the trade side, but the
     // transfer itself is `Inventory::Add`, whose body is in no dump, so the
-    // slot rules here are `MoveItem`'s own.
+    // slot rules here are `MoveItem`'s own.  The item takes its `.ent`'s Tag
+    // Name, or `tag` when that isn't empty: the roster keeps an item's own.
     bool GiveItemByPath(int32_t entity, const std::string& entPath, int32_t slot,
-                        int32_t count, std::string* whyNot);
+                        int32_t count, std::string* whyNot,
+                        const std::string& tag = std::string());
     // Recompute every combatant's magazine and spare-round count from what it
     // is actually carrying -- `Weapon::FindSuitableAmmoInInventory @005dae40`
     // matches an `Ammo` stack's `Ammo Type` against the equipped weapon's.

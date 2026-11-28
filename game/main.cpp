@@ -1093,7 +1093,7 @@ void ApplyRosterToScene() {
             if (!m.hand2.empty()) g.scenep->GiveItemByPath(squad[i], m.hand2, 1, 1, &why);
             if (!m.armour.empty()) g.scenep->GiveItemByPath(squad[i], m.armour, 2, 1, &why);
             for (const RosterItem& it : m.inventory) {
-                g.scenep->GiveItemByPath(squad[i], it.entPath, -1, it.count, &why);
+                g.scenep->GiveItemByPath(squad[i], it.entPath, -1, it.count, &why, it.tagName);
             }
             break;
         }
@@ -1129,6 +1129,7 @@ void HarvestRosterFromScene() {
                 r.itemType = it.itemType;
                 r.entPath = it.entPath;
                 r.spritePath = it.spritePath;
+                r.tagName = it.tagName;
                 r.count = it.count;
                 m.inventory.push_back(r);
             }
@@ -2418,6 +2419,10 @@ void RunCamScript() {
                             k, m.entPath.c_str(), m.hp, m.maxHp, m.xp, m.level, m.dead ? 1 : 0,
                             m.inSquad ? 1 : 0, m.hand1.c_str(), m.armour.c_str(),
                             m.inventory.size());
+                for (const RosterItem& it : m.inventory) {
+                    std::printf("STATE item %zu %s x%d tag=%s\n", k, it.entPath.c_str(), it.count,
+                                it.tagName.c_str());
+                }
             }
             for (size_t k = 0; k < g.camp.cores.size(); ++k) {
                 if (g.camp.cores[k].state == MissionState::Covered) continue;
