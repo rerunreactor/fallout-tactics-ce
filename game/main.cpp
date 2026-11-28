@@ -325,6 +325,18 @@ bool gInterp = true;
 std::string gTraceScreen;
 std::vector<int32_t> gTraceScreenIds;
 
+// Whether a key's action reaches the game world.  Return toggles turn-based
+// play on the scene, so with an interface screen open (the in-mission menu,
+// the inventory, the Pip-Boy) or a campaign screen up (a briefing, a
+// debrief), it would change the scene behind the screen.  RECONSTRUCTION:
+// the original routes a key to the focused window first (`WWindow`), which
+// isn't ported.
+bool ActionReachesWorld(const std::string& action) {
+    if (action != "shout/toggleTurnBased") return true;
+    if (g.uiOn && g.ui.Ready() && g.ui.Screen() != UiScreen::None) return false;
+    return !(g.campaignMode && g.camScreen != CampaignScreen::None);
+}
+
 // The headless driver for the interface: `--ui-screen N:<name>`,
 // `--ui-click N:x,y`, `--ui-hover N:x,y` and `--ui-drag N:x0,y0,x1,y1`.
 void RunUiScript() {
@@ -344,7 +356,7 @@ void RunUiScript() {
             else if (arg == "menu") g.ui.SetScreen(UiScreen::Menu);
             std::printf("frame %lld: ui screen -> %s\n", (long long)g.frameNo, arg.c_str());
         } else if (what == "action") {
-            const bool ok = g.ui.Action(g.scenep, arg);
+            const bool ok = ActionReachesWorld(arg) && g.ui.Action(g.scenep, arg);
             std::printf("frame %lld: ui action %s: %s\n", (long long)g.frameNo, arg.c_str(),
                         ok ? "ok" : "unhandled");
         } else if (what == "hover" && ParseInts(arg.c_str(), 2, v)) {
@@ -2722,7 +2734,8 @@ void Tick() {
                     // `<alt>X = {quit}`.
                     if (ev.key.keysym.sym == SDLK_x && (ev.key.keysym.mod & KMOD_ALT) != 0) {
                         g.running = false;
-                    } else if (action != nullptr && g.uiOn && g.ui.Ready()) {
+                    } else if (action != nullptr && g.uiOn && g.ui.Ready() &&
+                               ActionReachesWorld(action)) {
                         g.ui.Action(g.scenep, action);
                     }
                 }
