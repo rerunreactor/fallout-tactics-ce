@@ -262,9 +262,9 @@ Each `<campaign_tile>` 2 record is one square of the world map:
 | `<campaign>` 21 | The shipped field list, in the short form, with: <br>• the fog of war written as all zeros; <br>• the unknown fields written as 0 (rows 6, 23 and 28), and row 25 as empty strings and zeros; <br>• the movie lists empty. |
 | `<sgd>` 5 | Only the clock, tick count and real time are filled in. The other fields are 0, apart from `+0x42b`, which is 1. The string tables are empty. |
 | `<SSG>` 1 | The second float is 0, and the last field repeats the tick count. |
-| Entities | The map's records, with updated positions (`frame`), hit points and action points. Worn items and loaded ammunition are added as new slots, which `Hand1`, `Hand2`, `Armour` and `Ammo` refer to. Names keep the narrow form the map used. |
+| Entities | The map's records, with updated positions (`frame`), hit points and action points. Worn items and loaded ammunition are added as new slots, which `Hand1`, `Hand2`, `Armour` and `Ammo` refer to. Names keep the narrow form the map used. Nothing else in a record changes: doors, switches, consoles, alarms, lights and containers keep the map's state, and containers, corpses and the ground keep the map's items. |
 | Missing records | No `<baseAI>` or `<combatFX>` records are written. |
-| After `<entity_file>` | Copied unchanged from the map. Trigger progress, mission variables and timers are not saved. |
+| After `<entity_file>` | Copied unchanged from the map. Trigger progress, mission variables, timers, player kills and the mission's reputation are not saved. |
 
 The original game hasn't yet been shown to load a save written this way. `mapview --resave` re-emits a shipped save's mission world byte for byte, which checks the layout but not our writer's contents.
 
