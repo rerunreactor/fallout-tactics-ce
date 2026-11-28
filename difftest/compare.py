@@ -607,7 +607,7 @@ def main():
     ap.add_argument("--min-count", type=int, default=3)
     ap.add_argument("--difficulty", default="auto",
                     help="0..4 (the bos.cfg {game.difficulty} index) | easy | "
-                         "normal | hard | <multiplier>: the "
+                         "normal | hard | x<multiplier>: the "
                          "GetDifficultyModifierForAttackerTarget table value, "
                          "whose reciprocal applies to the player's shots and "
                          "itself to the shots at the player.  The default, "
