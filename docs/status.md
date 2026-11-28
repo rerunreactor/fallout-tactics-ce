@@ -44,7 +44,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - action-point costs;
   - the turn queue;
   - hit reactions, deaths and blood.
-- Real-time combat works, and so does turn-based combat, individual or squad. When `bos.cfg`'s `game.turnBasedSingle` asks for it, the first attack switches a fight to turn-based play, and the attacker acts first.
+- Real-time combat works, and so does turn-based combat, individual or squad. When `bos.cfg`'s `game.turnBasedSingle` asks for it, the first attack switches a fight to turn-based play, and the attacker acts first. Turn-based play ends by itself when a death leaves no AI holding a living target.
 - Several of these numbers have been checked against recordings of the original. See [difftest/README.md](../difftest/README.md).
 
 ### Characters
@@ -248,7 +248,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Multiplayer | Not part of this port. |
 | Options and credits on the front end | The title menu's entries only print a message. |
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
-| Ending turn-based by itself | Only Return ends turn-based play. The original also ends it when the fight is over: `World::EndCombatAndGrantSquadXP@00506fe0` is called on every death and decides with `CheckAllAttachedAITargetsValid@0050af10`, which isn't ported. Ending a member's turn doesn't put them on overwatch. |
+| Overwatch and combat experience | Ending a member's turn doesn't put them on overwatch. When a fight ends, the original grants each player's squad experience (`ActionPlayerAddExperience_GrantXPToSquadAndLog`, from `World::EndCombatAndGrantSquadXP@00506fe0`); the port grants none. Kills don't earn experience either, because no dump or shipped file gives the table. |
 | Vehicle controls | The interface has no way to board or drive a vehicle. Vehicles are reachable only through `--vehicle`. A vehicle takes no turn in turn-based play: it isn't a combatant here. The original gives each vehicle a turn of its own, even in squad mode, where `AdvanceCombatTurnPhase@00506b30` leaves vehicles out of the squad's shared turn (`SetOverwatchForReadyPlayerUnits@00509480`). |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
