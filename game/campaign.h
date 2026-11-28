@@ -215,6 +215,9 @@ struct CampaignTables {
 // spawn has to restore: see NOTES.md.
 struct RosterItem {
     std::string cls, displayName, itemType, entPath, spritePath;
+    // The item's own Tag Name, which a map can set on an instance whose
+    // `.ent` has none.  Script quantities count items by it.
+    std::string tagName;
     int32_t count = 1;
 };
 

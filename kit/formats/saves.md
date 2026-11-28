@@ -257,7 +257,7 @@ Each `<campaign_tile>` 2 record is one square of the world map:
 
 | Part | Difference |
 |---|---|
-| Container | The same two entries, followed by a `<f2ce_roster>` 1 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. |
+| Container | The same two entries, followed by a `<f2ce_roster>` 2 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. Version 2 adds each backpack item's Tag Name; version 1 still loads. |
 | `<saveh>` | The same fields. The pictures use our own fixed 3-3-2 colour palette. |
 | `<campaign>` 21 | The shipped field list, in the short form, with: <br>• the fog of war written as all zeros; <br>• the unknown fields written as 0 (rows 6, 23 and 28), and row 25 as empty strings and zeros; <br>• the movie lists empty. |
 | `<sgd>` 5 | Only the clock, tick count and real time are filled in. The other fields are 0, apart from `+0x42b`, which is 1. The string tables are empty. |

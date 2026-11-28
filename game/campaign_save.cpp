@@ -516,7 +516,8 @@ void WriteCampaignSection(Writer& w, const CampaignState& s) {
 // The roster and the rest of the runtime state the `<campaign>` block has no
 // field for.  Written under this port's own tag; see the header comment.
 void WriteRoster(Writer& w, const CampaignState& s) {
-    w.Token("<f2ce_roster>", 1);
+    // Version 2 adds each pack item's Tag Name.
+    w.Token("<f2ce_roster>", 2);
     w.I32(static_cast<int32_t>(s.roster.size()));
     for (const RosterMember& m : s.roster) {
         w.Str(m.entPath);
@@ -541,6 +542,7 @@ void WriteRoster(Writer& w, const CampaignState& s) {
             w.Str(it.entPath);
             w.Str(it.spritePath);
             w.I32(it.count);
+            w.Str(it.tagName);
         }
     }
     w.StrVec(s.pool);
@@ -590,6 +592,7 @@ bool ReadRoster(Reader& r, CampaignState* s) {
             it.entPath = r.TaggedString();
             it.spritePath = r.TaggedString();
             it.count = r.I32();
+            if (v >= 2) it.tagName = r.TaggedString();
             m.inventory.push_back(it);
         }
         s->roster.push_back(m);

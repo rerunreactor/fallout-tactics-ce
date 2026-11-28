@@ -7123,6 +7123,7 @@ void Scene::ReadItemInstance(const EntityInstance& inst, LiveEntity::InvItem* ou
     if (proto_esh != nullptr) {
         if (out->displayName.empty()) proto_esh->GetString("Display Name", &out->displayName);
         if (out->itemType.empty()) proto_esh->GetString("Item Type", &out->itemType);
+        if (out->tagName.empty()) proto_esh->GetString("Tag Name", &out->tagName);
         if (out->spritePath.empty()) proto_esh->GetString("Sprite", &out->spritePath);
         if (out->skillType.empty()) proto_esh->GetString("skillType", &out->skillType);
         if (out->usesLeft <= 0) proto_esh->GetInt("Remaining uses", &out->usesLeft);
@@ -7757,20 +7758,23 @@ bool Scene::HasItemTagged(const LiveEntity& a, const std::string& tag) const {
 // `ItemsTaggedEquipped` arms: each carried item whose `GetTagName` equals the
 // tag adds its `GetCount` (vtable +0x188), and so does each of the three
 // equipment slots at Actor+0x100e -- the two hands and the armour.  The
-// compare is case-sensitive.  An unarmed attack fills an empty hand here but
-// isn't an item.
+// compare ignores case: both arms lower the global at `0x8af7e8` (1 at rest)
+// around their `string_compare_fxn @006c9360`, which then takes
+// `_crt::WideStringCompareNCaseInsensitive @007b50cc`.  Mission 26 counts
+// "mis23_locket", and the locket's `.ent` says "mis23_Locket".  An unarmed
+// attack fills an empty hand here but isn't an item.
 int32_t Scene::CountItemsTagged(int32_t index, const std::string& tag, bool equippedOnly) const {
     if (index < 0 || static_cast<size_t>(index) >= m_entities.size() || tag.empty()) return 0;
     const LiveEntity& a = m_entities[static_cast<size_t>(index)];
     int32_t n = 0;
     if (!equippedOnly) {
         for (const LiveEntity::InvItem& it : a.inventory) {
-            if (it.tagName == tag) n += it.count;
+            if (IEq(it.tagName, tag.c_str())) n += it.count;
         }
     }
-    if (a.weapon.valid && !a.unarmedHand[0] && a.weapon.tagName == tag) ++n;
-    if (a.weapon2.valid && !a.unarmedHand[1] && a.weapon2.tagName == tag) ++n;
-    if (a.armour.valid && a.armour.tagName == tag) ++n;
+    if (a.weapon.valid && !a.unarmedHand[0] && IEq(a.weapon.tagName, tag.c_str())) ++n;
+    if (a.weapon2.valid && !a.unarmedHand[1] && IEq(a.weapon2.tagName, tag.c_str())) ++n;
+    if (a.armour.valid && IEq(a.armour.tagName, tag.c_str())) ++n;
     return n;
 }
 
@@ -8093,6 +8097,7 @@ bool Scene::ForceEquipByPath(int32_t index, const std::string& entPath,
     }
     e.weapon = w;
     e.weapon.path = entPath;      // ReadWeapon fills the stats, not the path
+    proto->block.esh.GetString("Tag Name", &e.weapon.tagName);
     e.unarmedHand[0] = false;
     e.ammo = w.magazine;
     RefreshAmmoReserves();
@@ -8100,7 +8105,7 @@ bool Scene::ForceEquipByPath(int32_t index, const std::string& entPath,
 }
 
 bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t slot,
-                           int32_t count, std::string* whyNot) {
+                           int32_t count, std::string* whyNot, const std::string& tag) {
     if (entity < 0 || static_cast<size_t>(entity) >= m_entities.size()) {
         if (whyNot) *whyNot = "no actor";
         return false;
@@ -8118,6 +8123,8 @@ bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t s
     proto->block.esh.GetString("Display Name", &it.displayName);
     proto->block.esh.GetString("Item Type", &it.itemType);
     proto->block.esh.GetString("Sprite", &it.spritePath);
+    proto->block.esh.GetString("Tag Name", &it.tagName);
+    if (!tag.empty()) it.tagName = tag;
     it.cls = proto->block.className;
     proto->block.esh.GetFloat("Weight", &it.weight);
     // MILESTONE 18: the two helper-item shapes, as `ReadItemInstance` reads
@@ -8136,6 +8143,8 @@ bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t s
     }
     if (it.cls == "Weapon") ReadWeapon(proto->block.esh, &it.weapon);
     if (it.cls == "Armor" || it.cls == "Armour") ReadArmour(proto->block.esh, &it.armour);
+    it.weapon.tagName = it.tagName;
+    it.armour.tagName = it.tagName;
     // MILESTONE 17: an unarmed weapon does not hold the slot against a real
     // one -- it is not in `slot_equip` at all.
     if (slot == 0 && it.weapon.valid && (!e.weapon.valid || e.unarmedHand[0])) {
