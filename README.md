@@ -15,12 +15,12 @@ Maintained by [RerunReactor](https://rerunreactor.com).
 - **Works:**
   - drawing, with the original's projection, draw order, colour tints and lighting;
   - the 70 ms simulation tick, animation and A* movement;
-  - combat: to-hit, criticals, bursts, damage, armour and action points;
+  - combat: to-hit, criticals, bursts, grenade blasts, damage, armour and action points;
   - mission scripting, the AI and all eight skills;
   - the campaign's menus, world map, bunker and quartermaster;
   - saves in the original's format (the original's saves load);
   - positional sound and music.
-- **Missing:** character creation, multiplayer, movies, barter, targeted shots, injuries, grenade area damage, squad levelling and some front-end screens.
+- **Missing:** character creation, multiplayer, movies, barter, targeted shots, injuries, squad levelling and some front-end screens.
 - **Not yet verified:** whether the original game loads our saves.
 
 The full picture, including what's approximated and a list of good first issues, is in [docs/status.md](docs/status.md).

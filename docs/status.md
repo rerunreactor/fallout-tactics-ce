@@ -38,6 +38,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - critical chance and critical effects, and the single-player rule that spares the squad: no critical lands on a target without a BaseAI while the world clock reads under three game days, which is all of a mission in practice;
   - burst and spray allotment;
   - the shotgun cone's range multiplier;
+  - blasts: grenades, rockets and the other weapons with a damage radius hit everyone within it, the thrower included, and each target rolls its own chance. A missed throw or rocket still explodes, off target;
   - damage, armour and ammunition variants;
   - action-point costs;
   - the turn queue;
@@ -154,6 +155,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Vehicle, attacker-injury and targeting-computer to-hit terms | Not applied. | Recovered from the original, but not implemented. |
 | Line of fire and cover | Walks the navigation grid, using tile flags (ethereal, window, cover, climbable) whose meanings come from the data. | The original uses a swept-box search through the map. |
 | Bursts | Shots are allotted with the original's rule. Each target that takes a hit rolls one critical, as the original does, using our single-shot critical chance with the target's capped burst chance. | Whether the mode's damage multiplier applies to burst rolls is still open, and the original's critical chance (`CalculateAttackApproachScore@0061c170`) isn't ported. |
+| Blasts | A blast goes off at the moment of the throw or shot. A wall between the thrower and where a missed throw lands doesn't stop it. Each victim's critical uses the burst rule above. The blast's secondary damage (knock-over, stun, poison, radiation) isn't applied, and the AI doesn't avoid catching its own side, with a blast or a burst. | The projectile's flight (`CombatFX`), `ApplySecondaryDamageEffects@00619cb0` and `ChooseWeaponModeAvoidingFriendlyFire@00520ac0` aren't ported. |
 | Large and Huge bodies | Get nothing from worn armour. | Inferred: no armoured sprites exist for them. |
 | Death animations | Chosen from damage type and overkill. | Mapped from the sprite sequence names. |
 | Melee modes with no stated range | 2 m. | Every shipped melee mode that does state a range says 2 m. |
@@ -250,7 +252,8 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
-| Area damage | Grenades and other radial weapons hit only their target. |
+| Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
+| Used-up weapons | A weapon whose mode says Destroy On Use, such as a grenade or a molotov, isn't used up when it's thrown. |
 | Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
 | Random encounter forces | The roll and its spawn list are computed, but the rolled force isn't placed on the encounter map. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |
@@ -276,7 +279,7 @@ None are open right now. Start with the bigger items below.
 
 | Item | Where to start |
 |---|---|
-| **Grenades and radial damage.** | `ApplyRadialWeaponAttack@006157b0`, reached from `FinalizeCombatMessageFields@00611730`; `Scene::ApplyHit`. Check with difftest `DMG` and `ATTACK` records for thrown weapons. |
+| **Radial attacks, and what blasts still lack.** | `ApplyRadialWeaponAttack@006157b0`, reached from `FinalizeCombatMessageFields@00611730`; `ApplySecondaryDamageEffects@00619cb0`; the AI's `ChooseWeaponModeAvoidingFriendlyFire@00520ac0`. Check blasts with difftest `DMG` and `ATTACK` records for thrown weapons. |
 | **The burst damage multiplier.** We apply the mode's multiplier, as `Weapon::GetMinDmg@005d9930` does. Two recordings disagree on whether the original's rolls include it. | Record a session with burst fire, using the current logger. See [difftest/README.md](../difftest/README.md). |
 | **Saving mission script state.** Write the live triggers, variables and timers, and restore them on load. | `Scene::WriteWorldSave`, `MissionScript`. Check the round trip with `mapview --resave`, and against a save from the original. |
 | **Testing our saves in the original.** | Copy a save written by `fotgame` into a separate copy of the game, and open it from Load Game. Report what happens. |

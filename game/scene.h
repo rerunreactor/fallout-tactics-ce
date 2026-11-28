@@ -601,9 +601,11 @@ public:
     // distance `ApplyAreaDamageAttackWithFactionCheck @00615100` measures, not
     // the bounding-box gap the to-hit sum uses.  It only matters for a `Cone`
     // spread weapon, whose band widens as the range shortens.  Pass a negative
-    // range to get the band with no cone term at all.
+    // range to get the band with no cone term at all.  `areaMult` is the
+    // multiplier a blast hands the damage roll (Scene::ApplyBlast); 1 otherwise.
     void DamageBandOf(const LiveEntity& attacker, int32_t* minOut, int32_t* maxOut,
-                      float* ammoMultOut, float* drModOut, float centreMetres = -1.0f) const;
+                      float* ammoMultOut, float* drModOut, float centreMetres = -1.0f,
+                      float areaMult = 1.0f) const;
     // The chance `attacker` has to hit `target` right now, with the terms.
     bool ComputeHitChance(int32_t attacker, int32_t target, HitTerms* out) const;
     // Order an attack.  Faces the target, spends nothing yet: the AP and the
@@ -1162,8 +1164,17 @@ private:
                       float apBefore, int32_t ammoBefore);
     // @0061a420's critical roll for one burst target; its critical flags.
     int32_t RollBurstCritical(const LiveEntity& e, const LiveEntity& target, int32_t chance);
+    // A weapon with a damage radius: where it explodes, then the blast.
+    void ResolveBlast(LiveEntity& e, LiveEntity& aim, const HitTerms& terms, float apBefore,
+                      int32_t ammoBefore);
+    // ApplyRadiusDamageToTarget @00613230's blast at `impact` (metres).
+    // Returns how many entities it damaged.
+    int32_t ApplyBlast(LiveEntity& e, const float impact[3]);
     // ApplyRadiusDamageToTarget + Actor::ApplyAttackResultToEntity + ApplyDamage.
-    void ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags);
+    // `areaMult` and `blast` are a blast victim's: its damage multiplier, and
+    // whether Hit the Deck halves the damage.
+    void ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags,
+                  float areaMult = 1.0f, bool blast = false);
     void KillEntity(LiveEntity& e, const std::string& damageType, int32_t damage, int32_t hits);
     void SpawnBlood(const LiveEntity& target, int32_t damage);
     float BoxGapDistance(const LiveEntity& a, const LiveEntity& b) const;
@@ -1173,6 +1184,14 @@ private:
     // The line of fire.  `CheckLineOfSightBetweenEntities @004ff9b0` walks the
     // tile grid between the two eye points; this counts static blockers.
     int32_t CountLineBlockers(const LiveEntity& a, const LiveEntity& b, bool* blocked) const;
+    // The same walk between two points: world x/z, and the line's height at
+    // each end in world units.
+    int32_t CountSegmentBlockers(int32_t worldAx, int32_t worldAz, float eyeA, int32_t worldBx,
+                                 int32_t worldBz, float eyeB, bool* blocked) const;
+    // One positional effect at a point (metres), as PlaySoundStem does at an
+    // entity.
+    bool PlaySoundStemAt(const float pos[3], const std::string& stem, int channel,
+                         const char* why);
     bool Hostile(const LiveEntity& a, const LiveEntity& b) const;
     // milestone 11
     void LoadAI();

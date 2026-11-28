@@ -190,6 +190,11 @@ struct Attributes {
     int32_t swiftLearner = 0;         // + 5% per rank of every XP award, at least 1
     int32_t lifegiver = 0;            // + 4 hit points per level
     int32_t brutishHulk = 0;          // doubles the per-level hit points
+    // The one `ApplyRadiusDamageToTarget @00613230` reads: Hit the Deck halves
+    // the damage a blast does (attributes+0x291, perk 69 of the table at
+    // 0x008a4890; Better Criticals, perk 7, is the +0x199 that
+    // `Trap::ComputeMineDamageToLeg` reads).
+    int32_t hitTheDeck = 0;
 
     // Derived, computed by Derive().
     int32_t maxHitPoints = 0;
@@ -307,6 +312,10 @@ struct WeaponDef {
     std::string primaryDamage = "normal";     // "Default Base Damage Type"
     std::string secondaryDamage;              // "Default Special Damage Type"
     int32_t minDamage = 1, maxDamage = 1;
+    // `Damage radius`, Weapon+0xb91 (`Weapon::GetWeaponDamageRadius
+    // @005db0b0`), in metres.  Not 0 on the grenades, the rocket and grenade
+    // launchers and the robots' and creatures' explosive attacks.
+    float damageRadius = 0.0f;
     int32_t magazine = 0;
     int32_t criticalChance = 0;
     float weight = 0.0f;
@@ -443,6 +452,22 @@ constexpr float kPercentToFraction = 0.01f;     // _DAT_00800730
 constexpr float kBetterCriticals = 1.2f;        // _DAT_0080c160 (a double)
 constexpr float kBonusRangedDamagePerRank = 0.15f;  // _DAT_008031c8
 constexpr int32_t kBurstChanceCap = 70;         // the literal 0x46
+// A blast, `ApplyRadiusDamageToTarget @00613230` for a weapon with a damage
+// radius (Scene::ApplyBlast says how each is used).
+constexpr float kBlastMultMax = 1.2f;           // _DAT_0080c110
+constexpr float kBlastMultMin = 0.75f;          // _DAT_007fd784
+constexpr float kBlastNearest = 0.2f;           // _DAT_0080072c
+constexpr int32_t kBlastNoDamageMargin = -50;   // the literal 0xffffffce
+constexpr float kBlastGrazeOffset = 75.0f;      // _DAT_00824c68
+// Where a missed projectile lands, `GenerateCombatMessagesAndEffects
+// @00613be0` (Scene::ResolveBlast).
+constexpr float kScatterPerMarginMetre = 0.005f;  // _DAT_0080e37c
+constexpr float kScatterMax = 20.0f;            // _DAT_00809e50
+constexpr float kRandUnit = 3.0518e-05f;        // _DAT_00808bb0, times rand()
+// `CalculateElevationOffsetToTarget @0061bbc0`: past 6 m, a thrower more than
+// 2 m above the target scatters by the flat distance instead of the gap.
+constexpr float kScatterFarGap = 6.0f;          // _DAT_0080a734
+constexpr float kScatterHighGround = 2.0f;      // _DAT_007fded8
 constexpr float kMegaDamageBase = 4.0f;         // _DAT_0080c0c0 (a double)
 constexpr float kMegaDamageRange = 100.0f;      // _DAT_0080c100 (a double)
 // Actor::Move @ 0055ba20, the turn-based movement divisors.

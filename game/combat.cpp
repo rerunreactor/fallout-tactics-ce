@@ -749,6 +749,7 @@ bool ReadAttributes(const Esh& block, Attributes* out, bool additive) {
         ReadNamedInt(sub, "swiftLearner", &out->swiftLearner, additive);
         ReadNamedInt(sub, "lifegiver", &out->lifegiver, additive);
         ReadNamedInt(sub, "brutishHulk", &out->brutishHulk, additive);
+        ReadNamedInt(sub, "hitTheDeck", &out->hitTheDeck, additive);
     }
     return any;
 }
@@ -833,6 +834,7 @@ bool ReadWeapon(const Esh& esh, WeaponDef* out) {
     if (!esh.GetInt("MaximumDamage", &out->maxDamage)) {
         esh.GetInt("Max Damage", &out->maxDamage);
     }
+    esh.GetFloat("Damage radius", &out->damageRadius);
     esh.GetString("Weapon Item Type", &out->itemType);
     esh.GetString("Display Name", &out->displayName);
     esh.GetString("Type of ammo", &out->ammoType);

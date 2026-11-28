@@ -3417,17 +3417,24 @@ float Scene::CentreDistance(const LiveEntity& a, const LiveEntity& b) const {
 // instead and counts blocked cells: a wall between the two blocks the shot, a
 // low object gives cover.  RECONSTRUCTION -- labelled, see NOTES.md 23.
 int32_t Scene::CountLineBlockers(const LiveEntity& a, const LiveEntity& b, bool* blocked) const {
-    *blocked = false;
-    const int32_t ax = m_nav.CellX(a.world[0]), az = m_nav.CellZ(a.world[2]);
-    const int32_t bx = m_nav.CellX(b.world[0]), bz = m_nav.CellZ(b.world[2]);
-    const int32_t steps = std::max(std::abs(bx - ax), std::abs(bz - az));
-    if (steps <= 1) return 0;
     // The shooter's eye is at 90% of half the sprite height, the same point
     // CalculateHitChance uses.
     const float eyeA = static_cast<float>(a.world[1]) +
                        static_cast<float>(a.bbox[1]) * k::kHalf * k::kEyeHeightFraction;
     const float eyeB = static_cast<float>(b.world[1]) +
                        static_cast<float>(b.bbox[1]) * k::kHalf * k::kEyeHeightFraction;
+    return CountSegmentBlockers(a.world[0], a.world[2], eyeA, b.world[0], b.world[2], eyeB,
+                                blocked);
+}
+
+int32_t Scene::CountSegmentBlockers(int32_t worldAx, int32_t worldAz, float eyeA,
+                                    int32_t worldBx, int32_t worldBz, float eyeB,
+                                    bool* blocked) const {
+    *blocked = false;
+    const int32_t ax = m_nav.CellX(worldAx), az = m_nav.CellZ(worldAz);
+    const int32_t bx = m_nav.CellX(worldBx), bz = m_nav.CellZ(worldBz);
+    const int32_t steps = std::max(std::abs(bx - ax), std::abs(bz - az));
+    if (steps <= 1) return 0;
     int32_t cover = 0;
     for (int32_t s = 1; s < steps; ++s) {
         const float t = static_cast<float>(s) / static_cast<float>(steps);
@@ -4017,6 +4024,11 @@ void Scene::ResolveAttack(LiveEntity& e) {
         if (!t.dead) t.aiEngaged = true;
         return;
     }
+    if (e.weapon.damageRadius > 0.0f) {
+        ResolveBlast(e, t, terms, apBefore, ammoBefore);
+        if (!t.dead) t.aiEngaged = true;
+        return;
+    }
     // `RollCriticalHitChance @0060fdf0` tests `roll <= chance / 10 + critBonus`.
     // The bonus is the weapon's own `Critical Chance` plus the mode's plus the
     // actor's `derived.criticalChance`.  There is NO Luck term in the dumped
@@ -4184,6 +4196,178 @@ int32_t Scene::RollBurstCritical(const LiveEntity& e, const LiveEntity& target,
 }
 
 // ---------------------------------------------------------------------------
+// A weapon with a damage radius: the grenades, the rocket and grenade
+// launchers, and the robots' and creatures' explosive attacks.  Every shipped
+// one fires a single round with a Straight (or no) spread, so
+// `FinalizeCombatMessageFields @00611730` sends it one of two ways, by the
+// mode's `Has Projectile` (WeaponMode+0x3e):
+//
+// - Without a projectile, `ResolveShotHitOrMiss @00613a40` rolls
+//   `margin = chance - trunc(Random(0, 100))`.  Above 0, the attack explodes
+//   at the target (`ApplyRadiusDamageToTarget`, below).  Otherwise it is
+//   `Entity::ShotAtMissed`, and nothing explodes.
+// - With one, `GenerateCombatMessagesAndEffects @00613be0` makes the same
+//   roll and launches the projectile, and `CombatFX::Vtable467 @00597860`
+//   explodes it where it lands.  On a hit (margin >= 0) that is the target.
+//   A miss still explodes, off the target by
+//       min(-margin * gap * 0.005, 20) metres,
+//   where `gap` is `CalculateElevationOffsetToTarget @0061bbc0`: the
+//   bounding-box gap between thrower and target, or the flat distance when
+//   that gap is over 6 m and the thrower stands more than 2 m above the
+//   target.  The direction is two `rand()` draws, normalised, then a third
+//   that reverses it half the time.  Both draws are in [0, 1), so a miss lands
+//   only towards +x+z or -x-z of the target.  That is the original's own
+//   quirk, and it is kept.
+//
+// RECONSTRUCTION: the port has no projectile in flight.  The blast goes off at
+// the fire marker, not when the projectile lands.  A wall between the thrower
+// and where it lands doesn't stop it: the original scans that line
+// (`ScanRegionForClippedLines @006e73e0`) and hands the result to the
+// projectile, whose flight isn't ported.
+// ---------------------------------------------------------------------------
+void Scene::ResolveBlast(LiveEntity& e, LiveEntity& aim, const HitTerms& terms,
+                         float apBefore, int32_t ammoBefore) {
+    const WeaponMode& mode = *e.weapon.Mode();
+    const char* modeName = mode.modeName.empty() ? "attack" : mode.modeName.c_str();
+    const int32_t margin = terms.total - m_rng.RangeI(0.0f, 100.0f);
+    // The aim point is the target's position (`FinalizeCombatMessageFields`
+    // copies Entity+0x9a into the message at +0x20).
+    float impact[3] = {aim.wpos[0], aim.wpos[1], aim.wpos[2]};
+    float off = 0.0f;
+    if (!mode.hasProjectile) {
+        if (margin <= 0) {
+            Logf("%s fires %s (%s) at %s: chance %d%%, MISS  [AP %.0f->%.0f, ammo %d->%d]",
+                 e.label.c_str(), e.weapon.displayName.c_str(), modeName, aim.label.c_str(),
+                 terms.total, apBefore, e.ap, ammoBefore, e.ammo);
+            return;
+        }
+    } else if (margin < 0) {
+        float gap = BoxGapDistance(e, aim);
+        if (gap > k::kScatterFarGap && e.wpos[1] - aim.wpos[1] > k::kScatterHighGround) {
+            const float fx = e.wpos[0] - aim.wpos[0], fz = e.wpos[2] - aim.wpos[2];
+            gap = std::sqrt(fx * fx + fz * fz);
+        }
+        const float first = static_cast<float>(m_rng.Rand15()) * k::kRandUnit;
+        const float second = static_cast<float>(m_rng.Rand15()) * k::kRandUnit;
+        float dx = 0.0f, dz = 0.0f;
+        const float len = std::sqrt(second * second + first * first);
+        if (len != 0.0f) {
+            dx = second / len;
+            dz = first / len;
+        }
+        off = std::min(static_cast<float>(-margin) * gap * k::kScatterPerMarginMetre,
+                       k::kScatterMax);
+        if (static_cast<float>(m_rng.Rand15()) * k::kRandUnit > 0.5f) {
+            dx = -dx;
+            dz = -dz;
+        }
+        impact[0] += dx * off;
+        impact[2] += dz * off;
+    }
+    Logf("%s fires %s (%s) at %s: chance %d%%, margin %d, %s at (%.1f, %.1f), %.1f m off  "
+         "[AP %.0f->%.0f, ammo %d->%d]",
+         e.label.c_str(), e.weapon.displayName.c_str(), modeName, aim.label.c_str(),
+         terms.total, margin, margin >= 0 ? "hit, explodes" : "miss, lands", impact[0],
+         impact[2], off, apBefore, e.ap, ammoBefore, e.ammo);
+    // The mode's `Impact Sound FX` names the explosion's own file family
+    // ("grenadeExplode", "rocketExplode", ...).  The original plays it from
+    // the explosion's CombatFX; the port draws no impact effects yet.
+    if (!mode.soundFx.empty() && mode.soundFx != "esbin") {
+        PlaySoundStemAt(impact, "sound/game/" + mode.soundFx, kChanDefault, "explosion");
+    }
+    ApplyBlast(e, impact);
+}
+
+// `ApplyRadiusDamageToTarget @00613230`, for a weapon whose damage radius
+// isn't 0.  `SphereSearch::SphereSearch_4 @00526a30`, in its "Radius" mode,
+// collects every entity whose position is within the radius of the
+// explosion, in 3D (`SphereSearch::TestAndAddEntityInRange @00706c10`), and
+// sorts them by distance from the attacker (`InitSearchBounds @00706e30`).
+// Nobody is left out: a thrower inside its own blast is caught in it.  Then,
+// for each one:
+//
+// - a solid tile on the line from the explosion to the entity's eye shields
+//   it completely (`ScanRegionForClippedLines @006e73e0`);
+// - `mult = clamp(1.2 - max(dist, 0.2) / radius, 0.75, 1.2)`, where `dist` is
+//   the 3D distance from the explosion to the entity's position;
+// - the entity rolls its own `margin = chance - trunc(Random(0, 100))`, with
+//   the attacker's chance against it (`ComputeWeaponAttackHitChance
+//   @00615e80`).  Below -50 it takes no damage.  From -50 to -1, `mult` is
+//   scaled by `(margin + 75) / 100`;
+// - `CombatAI_EvaluateAttackApproachAndDamage @00612170` rolls the damage
+//   with `mult`, clamped to [0.2, 2.5], and rolls its critical;
+// - the Hit the Deck perk halves the damage that is left.
+//
+// `ApplySecondaryDamageEffects @00619cb0` runs for each one too.  The port has
+// no secondary damage (knockover, stun, poison, radiation) yet.
+// The critical is `RollBurstCritical`'s, a RECONSTRUCTION for the same reason
+// as a burst's: the original's critical chance isn't ported.  Only
+// combatants are hit; the original also hands the blast to scenery, which
+// the port can't damage.
+int32_t Scene::ApplyBlast(LiveEntity& e, const float impact[3]) {
+    const float radius = e.weapon.damageRadius;
+    const int32_t self = static_cast<int32_t>(&e - m_entities.data());
+    struct Victim {
+        int32_t idx;
+        float dist;           // from the explosion
+        float fromAttacker;   // the search's sort key
+    };
+    std::vector<Victim> victims;
+    for (size_t i = 0; i < m_entities.size(); ++i) {
+        const LiveEntity& c = m_entities[i];
+        if (!c.isCombatant || c.dead) continue;
+        const float dx = c.wpos[0] - impact[0], dy = c.wpos[1] - impact[1],
+                    dz = c.wpos[2] - impact[2];
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > radius) continue;
+        victims.push_back({static_cast<int32_t>(i), d, CentreDistance(e, c)});
+    }
+    std::stable_sort(victims.begin(), victims.end(), [](const Victim& a, const Victim& b) {
+        return a.fromAttacker < b.fromAttacker;
+    });
+
+    // The scan runs in world units: `ApplyRadiusDamageToTarget` scales both
+    // ends by 4 (_DAT_00824c58), the same kEntityWorldScale.
+    const int32_t ix = static_cast<int32_t>(impact[0] * kEntityWorldScale);
+    const int32_t iz = static_cast<int32_t>(impact[2] * kEntityWorldScale);
+    const float iy = impact[1] * kEntityWorldScale;
+    int32_t damaged = 0;
+    for (const Victim& v : victims) {
+        LiveEntity& t = m_entities[static_cast<size_t>(v.idx)];
+        bool blocked = false;
+        const float eye = static_cast<float>(t.world[1]) +
+                          static_cast<float>(t.bbox[1]) * k::kHalf * k::kEyeHeightFraction;
+        CountSegmentBlockers(ix, iz, iy, t.world[0], t.world[2], eye, &blocked);
+        if (blocked) {
+            Logf("  blast -> %s: %.1f m, shielded", t.label.c_str(), v.dist);
+            continue;
+        }
+        float mult = k::kBlastMultMax - std::max(v.dist, k::kBlastNearest) / radius;
+        mult = std::max(k::kBlastMultMin, std::min(mult, k::kBlastMultMax));
+        // Only the percentage: the flags (range, line of fire from the
+        // attacker) don't gate a blast.
+        HitTerms terms;
+        ComputeHitChance(self, v.idx, &terms);
+        const int32_t margin = terms.total - m_rng.RangeI(0.0f, 100.0f);
+        if (margin < k::kBlastNoDamageMargin) {
+            Logf("  blast -> %s: %.1f m, chance %d%%, margin %d, no damage", t.label.c_str(),
+                 v.dist, terms.total, margin);
+            t.aiEngaged = true;
+            continue;
+        }
+        if (margin < 0) {
+            mult *= (static_cast<float>(margin) + k::kBlastGrazeOffset) * k::kPercentToFraction;
+        }
+        const int32_t critFlags = RollBurstCritical(e, t, terms.total);
+        Logf("  blast -> %s: %.1f m, chance %d%%, margin %d, damage x%.2f%s", t.label.c_str(),
+             v.dist, terms.total, margin, mult, critFlags != 0 ? ", critical" : "");
+        ApplyHit(e, t, 1, critFlags, mult, true);
+        ++damaged;
+    }
+    return damaged;
+}
+
+// ---------------------------------------------------------------------------
 // Damage.
 // ---------------------------------------------------------------------------
 // `Weapon::GetMinDmg @005d9930` / `GetMaxDmg @005d9c90`, and the ammunition
@@ -4196,7 +4380,8 @@ int32_t Scene::RollBurstCritical(const LiveEntity& e, const LiveEntity& target,
 // and whose damage multiplier is 1.6 (trunc(24 * 1.6) = 38, trunc(14 * 1.6) =
 // 22).  The band was right; the AMMO the shooters were holding was not.
 void Scene::DamageBandOf(const LiveEntity& attacker, int32_t* minOut, int32_t* maxOut,
-                         float* ammoMultOut, float* drModOut, float centreMetres) const {
+                         float* ammoMultOut, float* drModOut, float centreMetres,
+                         float areaMult) const {
     const WeaponMode* modePtr = attacker.weapon.Mode();
     const float modeMult = modePtr != nullptr ? modePtr->damageMult : 1.0f;
     auto scaled = [&](int32_t base) {
@@ -4226,13 +4411,15 @@ void Scene::DamageBandOf(const LiveEntity& attacker, int32_t* minOut, int32_t* m
     // the instruction addresses.  Milestone 23 fitted `2.5 - gap_m / 7` to 28
     // pooled rolls; that is this rule for a weapon whose Maximum Range is 14,
     // which both shipped shotguns are, and the measurement is now retired.
-    float coneMult = 1.0f;
+    // A blast hands the same argument its own multiplier (Scene::ApplyBlast),
+    // and the clamp is the same one.
+    float coneMult = areaMult;
     if (modePtr != nullptr && modePtr->spreadType == "Cone" && centreMetres >= 0.0f &&
         modePtr->maxRange > 0.0f) {
         coneMult = k::kConeDamageMax - k::kConeRangeTerms * (centreMetres / modePtr->maxRange);
-        if (coneMult > k::kConeDamageMax) coneMult = k::kConeDamageMax;
-        if (coneMult < k::kConeDamageMin) coneMult = k::kConeDamageMin;
     }
+    if (coneMult > k::kConeDamageMax) coneMult = k::kConeDamageMax;
+    if (coneMult < k::kConeDamageMin) coneMult = k::kConeDamageMin;
     if (minOut != nullptr)
         *minOut = static_cast<int32_t>(static_cast<float>(scaled(attacker.weapon.minDamage)) *
                                        coneMult);
@@ -4243,7 +4430,8 @@ void Scene::DamageBandOf(const LiveEntity& attacker, int32_t* minOut, int32_t* m
     if (drModOut != nullptr) *drModOut = variant.drMod;
 }
 
-void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags) {
+void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags,
+                     float areaMult, bool blast) {
     const WeaponMode* modePtr = attacker.weapon.Mode();
     if (modePtr == nullptr) return;
     const WeaponMode& mode = *modePtr;
@@ -4265,7 +4453,7 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     // The cone term measures the CENTRE-to-centre distance, not the
     // bounding-box gap the to-hit sum uses.
     DamageBandOf(attacker, &minDmg, &maxDmg, &ammoMult, &drMod,
-                 CentreDistance(attacker, target));
+                 CentreDistance(attacker, target), areaMult);
     const DamageType dt = DamageTypeFromName(attacker.weapon.primaryDamage);
     float dmgMult = ammoMult;
 
@@ -4297,6 +4485,9 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
         if (d < 0) d = 0;
         total += d;
     }
+    // Hit the Deck: `ApplyRadiusDamageToTarget` halves a blast victim's
+    // damage (`trunc(damage * 0.5)`) before the message reaches it.
+    if (blast && target.attr.hitTheDeck > 0) total /= 2;
 
     const int32_t hpBefore = target.hp;
     // `Actor::ApplyDamage @0054c910`: a plain subtraction; the armour was
@@ -4306,13 +4497,17 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     // MILESTONE 13: the impact, named for what it hit and what hit it --
     // `sound/game/<Flesh|Leath|Metal|Pow>_<kind>[_Burst]`.  The mode's
     // `Impact Sound FX` property is the kind; the target's armour is the tier.
-    PlaySoundStem(target,
-                  snd::ImpactStem(target.armour.valid ? target.armour.itemType
-                                                      : std::string(),
-                                  mode.soundFx, attacker.weapon.primaryDamage,
-                                  attacker.weapon.IsMelee(),
-                                  attacker.weapon.IsUnarmed(), hits > 1),
-                  kChanDefault, "impact");
+    // A blast's victims are quiet: its `Impact Sound FX` is the explosion's
+    // own sound, which `ResolveBlast` plays once where it goes off.
+    if (!blast) {
+        PlaySoundStem(target,
+                      snd::ImpactStem(target.armour.valid ? target.armour.itemType
+                                                          : std::string(),
+                                      mode.soundFx, attacker.weapon.primaryDamage,
+                                      attacker.weapon.IsMelee(),
+                                      attacker.weapon.IsUnarmed(), hits > 1),
+                      kChanDefault, "impact");
+    }
 
     const char* modeName = mode.modeName.empty() ? "attack" : mode.modeName.c_str();
     Logf("%s hits %s with %s (%s) x%d: %d damage (DT %d, DR %d%%, %s) HP %d->%d%s",
@@ -8514,6 +8709,26 @@ bool Scene::PlaySoundStem(const LiveEntity& e, const std::string& stem, int chan
     r.x = e.wpos[0];
     r.y = e.wpos[1];
     r.z = e.wpos[2];
+    r.channel = channel;
+    r.why = why;
+    return m_audio->Play(r);
+}
+
+bool Scene::PlaySoundStemAt(const float pos[3], const std::string& stem, int channel,
+                            const char* why) {
+    if (m_audio == nullptr || !m_audio->Enabled() || stem.empty()) {
+        return false;
+    }
+    const std::string pick = m_audio->PickVariant(stem);
+    if (pick.empty()) {
+        return false;
+    }
+    SoundRequest r;
+    r.file = pick;
+    r.positional = true;
+    r.x = pos[0];
+    r.y = pos[1];
+    r.z = pos[2];
     r.channel = channel;
     r.why = why;
     return m_audio->Play(r);

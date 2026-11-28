@@ -180,7 +180,7 @@ Three sessions were analysed, all on the first mission. They were recorded on Wi
 - **Critical-chance records that contradict our rule:** 3 of 19, 12 of 64 and 13 of 36 across the three sessions. They include burst shots, which can't be paired with their `HIT` record this way. Per-record replay would settle these too.
 - **One recruit's maximum hit points:** 33 in the original, 36 in ours.
 - **Six damage records outside our bands:** a grenade, an SMG burst, and some ammunition variants.
-- **Radial (grenade) damage** hasn't been examined: `ApplyRadialWeaponAttack@006157b0`.
+- **Grenade blasts** are ported from `ApplyRadiusDamageToTarget@00613230`, but no recording has been checked against them yet. A blast's multiplier widens the damage band, so the grenade record above may now fall inside it.
 
 ## Known issues
 
