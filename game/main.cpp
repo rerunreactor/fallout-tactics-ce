@@ -883,15 +883,16 @@ void RunOrders() {
             if (ParseInts(arg.c_str(), 2, w)) {
                 const int32_t i = g.scenep->Selected();
                 game::Scene::HitTerms t;
-                int64_t hits = 0, shots = 0;
+                int64_t hits = 0, shots = 0, crits = 0;
                 const bool ok = g.scenep->HitRateTest(i, static_cast<int32_t>(w[0]),
-                                                    static_cast<int32_t>(w[1]), &t, &hits, &shots);
+                                                    static_cast<int32_t>(w[1]), &t, &hits, &shots,
+                                                    &crits);
                 std::printf("HITTEST attacker=%d target=%lld n=%lld dist=%.2fm chance=%d%% "
-                            "shots=%lld hits=%lld observed=%.2f%% "
+                            "shots=%lld hits=%lld crits=%lld observed=%.2f%% "
                             "[skill %d acc %d rc %d rangePen %d close %d ac %d dodge %d cover %d "
                             "down %d big %d] %s\n",
                             i, (long long)w[0], (long long)w[1], t.distance, t.total,
-                            (long long)shots, (long long)hits,
+                            (long long)shots, (long long)hits, (long long)crits,
                             shots > 0 ? 100.0 * (double)hits / (double)shots : 0.0, t.skill,
                             t.accuracyBonus, t.rangeClass, t.rangePenalty, t.closeBonus,
                             t.armourClass, t.meleeDodge, t.coverPenalty, t.targetDown, t.bigTarget,

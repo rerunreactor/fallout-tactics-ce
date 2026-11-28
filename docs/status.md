@@ -35,7 +35,7 @@ It was checked against the code. In the source, every approximation is labelled 
 
 - The to-hit sum uses the original's terms and constants.
 - Also ported:
-  - critical chance and critical effects;
+  - critical chance and critical effects, and the single-player rule that spares the squad: no critical lands on a target without a BaseAI while the world clock reads under three game days, which is all of a mission in practice;
   - burst and spray allotment;
   - the shotgun cone's range multiplier;
   - damage, armour and ammunition variants;

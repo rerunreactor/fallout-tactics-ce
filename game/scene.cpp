@@ -3862,8 +3862,24 @@ bool Scene::ReloadWeapon(LiveEntity& e) {
 // denominator seeded with `max(0, 100 - skill)`; with one legal target in the
 // cone it is all of them, which is the case the verification runs.
 // ---------------------------------------------------------------------------
+// World+0x42b waives criticals.  `World::UpdateWorldTimeAndLighting
+// @004f2c10` sets it in single player while the world clock (World.gametime,
+// World+0x2fb, 70 ms a tick) reads under three game days, which
+// `ConvertMsecToDaysHMS @006ad6a0` counts at three times the clock: about 24
+// hours of play, so in practice all of a mission.  With it set, the critical
+// rolls at @0061a420 and @0061ab00 skip a target whose attached AI isn't a
+// BaseAI (`IsAttachedBaseAIMaybe`, vtable +0xfc).  The squad's is a
+// SentryAI, which `CreateSentryAIForSelectedEntities @004e0130` swaps in for
+// the human player's actors and whose `IsBaseAI` is false, so no critical
+// lands on the squad.  Here an actor has a BaseAI when the map gives it a
+// <baseAI> record; the squad never has one.  The port has no multiplayer.
+bool Scene::CriticalWaived(const LiveEntity& target) const {
+    constexpr int64_t kThreeGameDaysMs = 3LL * 24 * 60 * 60 * 1000;
+    return m_ticks * kTickMs * 3 < kThreeGameDaysMs && target.ai < 0;
+}
+
 int32_t Scene::RollHits(int32_t chance, int32_t shots, bool burst, int32_t critBonus,
-                        bool betterCriticals, int32_t* critFlagsOut) {
+                        bool betterCriticals, bool critWaived, int32_t* critFlagsOut) {
     *critFlagsOut = 0;
     if (burst) {
         const int32_t capped = std::min(chance, k::kBurstChanceCap);
@@ -3875,7 +3891,7 @@ int32_t Scene::RollHits(int32_t chance, int32_t shots, bool burst, int32_t critB
     }
     const int32_t roll = m_rng.Percentile();
     if (roll > chance) return 0;
-    if (roll <= chance / 10 + critBonus) {
+    if (!critWaived && roll <= chance / 10 + critBonus) {
         // `Trap::ComputeMineDamageToLeg @005d1df0` is
         // the one complete copy of the critical roll: the margin by which the
         // shot beat its chance seeds a second roll, which indexes the
@@ -3967,7 +3983,7 @@ void Scene::ResolveAttack(LiveEntity& e) {
     const int32_t critBonus = e.weapon.criticalChance + mode.critBonus +
                               e.attr.criticalChance;
     hits = RollHits(terms.total, shots, false, critBonus, e.attr.betterCriticals != 0,
-                    &critFlags);
+                    CriticalWaived(t), &critFlags);
 
     if (hits > 0) {
         ApplyHit(e, t, hits, critFlags);
@@ -4071,7 +4087,7 @@ void Scene::ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t sh
             if (m_rng.RangeI(0.0f, 100.0f) < c.chance) ++hits;
         }
         LiveEntity& target = m_entities[static_cast<size_t>(c.idx)];
-        const int32_t critFlags = hits > 0 ? RollBurstCritical(e, c.chance) : 0;
+        const int32_t critFlags = hits > 0 ? RollBurstCritical(e, target, c.chance) : 0;
         Logf("  burst -> %s: %d of %d shots at %d%%, %d hit%s", target.label.c_str(), n, shots,
              c.chance, hits, critFlags != 0 ? ", critical" : "");
         if (hits > 0) {
@@ -4106,12 +4122,15 @@ void Scene::ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t sh
 // the target's own capped burst chance as the hit chance -- a RECONSTRUCTION.
 // The Slayer and Sniper re-rolls at @0061a69b and @0061a747 aren't ported,
 // as they aren't for single shots.
-int32_t Scene::RollBurstCritical(const LiveEntity& e, int32_t chance) {
+int32_t Scene::RollBurstCritical(const LiveEntity& e, const LiveEntity& target,
+                                 int32_t chance) {
     const WeaponMode* mode = e.weapon.Mode();
     const int32_t critChance = chance / 10 + e.weapon.criticalChance +
                                (mode != nullptr ? mode->critBonus : 0) + e.attr.criticalChance;
     const int32_t margin = critChance - m_rng.RangeI(0.0f, 100.0f);
     if (margin <= 0) return 0;
+    // The waiver comes after the margin's draw, as at @0061a8aa.
+    if (CriticalWaived(target)) return 0;
     const float spread = m_rng.Range(1.0f, static_cast<float>(margin + 1));   // drawn first
     int32_t v = static_cast<int32_t>(spread + m_rng.Range(0.0f, 100.0f));
     if (e.attr.betterCriticals != 0) {
@@ -4448,9 +4467,10 @@ bool Scene::PlaceEntity(int32_t index, int32_t worldX, int32_t worldZ) {
 }
 
 bool Scene::HitRateTest(int32_t attacker, int32_t target, int32_t n, HitTerms* terms,
-                        int64_t* hits, int64_t* shots) {
+                        int64_t* hits, int64_t* shots, int64_t* crits) {
     *hits = 0;
     *shots = 0;
+    if (crits != nullptr) *crits = 0;
     if (!ComputeHitChance(attacker, target, terms)) return false;
     LiveEntity& a = m_entities[static_cast<size_t>(attacker)];
     const WeaponMode* mode = a.weapon.Mode();
@@ -4463,8 +4483,10 @@ bool Scene::HitRateTest(int32_t attacker, int32_t target, int32_t n, HitTerms* t
     for (int32_t i = 0; i < n; ++i) {
         int32_t crit = 0;
         *hits += RollHits(terms->total, perAttack, burst, critBonus,
-                          a.attr.betterCriticals != 0, &crit);
+                          a.attr.betterCriticals != 0,
+                          CriticalWaived(m_entities[static_cast<size_t>(target)]), &crit);
         *shots += perAttack;
+        if (crits != nullptr && crit != 0) ++*crits;
     }
     if (burst) terms->total = std::min(terms->total, k::kBurstChanceCap);
     return true;
