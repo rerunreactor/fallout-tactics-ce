@@ -4318,6 +4318,7 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
             it.displayName = e.weapon.displayName;
             it.itemType = e.weapon.itemType;
             it.entPath = e.weapon.path;
+            it.tagName = e.weapon.tagName;
             it.weight = e.weapon.weight;
             it.weapon = e.weapon;
             e.inventory.insert(e.inventory.begin(), it);
@@ -4328,6 +4329,7 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
             it.displayName = e.weapon2.displayName;
             it.itemType = e.weapon2.itemType;
             it.entPath = e.weapon2.path;
+            it.tagName = e.weapon2.tagName;
             it.weight = e.weapon2.weight;
             it.weapon = e.weapon2;
             e.inventory.insert(e.inventory.begin(), it);
@@ -4338,6 +4340,7 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
             it.displayName = e.armour.displayName;
             it.itemType = e.armour.itemType;
             it.entPath = e.armour.path;
+            it.tagName = e.armour.tagName;
             it.armour = e.armour;
             e.inventory.push_back(it);
         }
@@ -7766,12 +7769,21 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
     return true;
 }
 
+// The two checks a key goes through.  `Actor::ContainsItemWithTagName
+// @005578a0` asks the actor's Inventory (`Inventory::ContainsItemWithTagName
+// @005b4dc0`), and `Actor::PlayerEquippedItemWithTagName @00557710` walks the
+// three equipment slots at Actor+0x100e: the two hands and the armour.  An
+// unarmed attack isn't in a slot.  Both match the item's Tag Name exactly,
+// case included: neither lowers the global at `0x8af7e8` the way the
+// ItemsTagged quantity does (see CountItemsTagged).
 bool Scene::HasItemTagged(const LiveEntity& a, const std::string& tag) const {
     if (tag.empty()) return false;
     for (const LiveEntity::InvItem& it : a.inventory) {
-        if (IEq(it.tagName, tag.c_str())) return true;
+        if (it.tagName == tag) return true;
     }
-    return a.weapon.valid && IEq(a.weapon.displayName, tag.c_str());
+    return (a.weapon.valid && !a.unarmedHand[0] && a.weapon.tagName == tag) ||
+           (a.weapon2.valid && !a.unarmedHand[1] && a.weapon2.tagName == tag) ||
+           (a.armour.valid && a.armour.tagName == tag);
 }
 
 // `Actor::ScriptConditionCheckMaybe @00577900`, the `ItemsTagged` and
@@ -8055,8 +8067,9 @@ std::string Scene::TraceLoot() const {
                      static_cast<double>(e.item.weight), e.item.entPath.c_str());
         }
         for (const LiveEntity::InvItem& it : e.inventory) {
-            s += Fmt("    %-24s x%-4d %.2f kg  %s\n", it.displayName.c_str(), it.count,
-                     static_cast<double>(it.weight), it.entPath.c_str());
+            s += Fmt("    %-24s x%-4d %.2f kg  %s%s%s\n", it.displayName.c_str(), it.count,
+                     static_cast<double>(it.weight), it.entPath.c_str(),
+                     it.tagName.empty() ? "" : "  tag=", it.tagName.c_str());
         }
     }
     for (size_t i = 0; i < m_entities.size(); ++i) {
@@ -8071,8 +8084,9 @@ std::string Scene::TraceLoot() const {
                  static_cast<double>(CarriedWeight(e)), CarryCapacity(e),
                  IsEncumbered(e) ? " ENCUMBERED" : "");
         for (const LiveEntity::InvItem& it : e.inventory) {
-            s += Fmt("    %-24s x%-4d %.2f kg  %s\n", it.displayName.c_str(), it.count,
-                     static_cast<double>(it.weight), it.entPath.c_str());
+            s += Fmt("    %-24s x%-4d %.2f kg  %s%s%s\n", it.displayName.c_str(), it.count,
+                     static_cast<double>(it.weight), it.entPath.c_str(),
+                     it.tagName.empty() ? "" : "  tag=", it.tagName.c_str());
         }
     }
     return s;
