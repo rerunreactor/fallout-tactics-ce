@@ -47,7 +47,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - action-point costs;
   - the turn queue;
   - hit reactions, deaths and blood;
-  - vehicles as targets. The squad and the AI shoot at them, through each vehicle's own armour class, thresholds and resistances. Under a fifth of its hit points a vehicle is disabled and can't be driven. At none it's wrecked, everyone aboard is put out behind it, and the kill counts, so mission 4's "vehicle destroyed" failure can happen.
+  - vehicles as targets. The squad and the AI shoot at them, through each vehicle's own armour class, thresholds and resistances. Under a fifth of its hit points a vehicle is disabled and can't be driven. At none it's wrecked, everyone aboard is put out behind it, and the kill counts, so mission 4's "vehicle destroyed" failure can happen. The Repair skill and a tool kit mend a damaged vehicle, but not a wreck, so mission 19's broken tank can be repaired and driven off.
 - Real-time combat works, and so does turn-based combat, individual or squad. When `bos.cfg`'s `game.turnBasedSingle` asks for it, the first attack switches a fight to turn-based play, and the attacker acts first. Turn-based play ends by itself when a death leaves no AI holding a living target.
 - Several of these numbers have been checked against recordings of the original. See [difftest/README.md](../difftest/README.md).
 
@@ -256,7 +256,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
 | Overwatch and combat experience | Ending a member's turn doesn't put them on overwatch. When a fight ends, the original grants each player's squad experience (`ActionPlayerAddExperience_GrantXPToSquadAndLog`, from `World::EndCombatAndGrantSquadXP@00506fe0`); the port grants none. Kills don't earn experience either, because no dump or shipped file gives the table. |
 | Vehicle controls | The driver's hand doesn't show the steering wheel, and a rider's INV doesn't open the vehicle's own inventory. A turret faces its target at once rather than turning at its own rate (`VehicleWeapon::TurretMaybeRelated@005d5b60`). |
-| Vehicle damage | Vehicles can't be repaired, and hitting a wall or running someone over does no damage (`Vehicle::ApplySkillToTargetEntity@0058b4c0`, `Vehicle::ApplyVehicleCollisionDamageToEntity@00580830`, `Vehicle::ApplyVehicleSpeedCrashDamage@00588ab0`). A wreck's `...Overlay` sequence, drawn over the explosion, isn't drawn, and a targeted shot can't single out the driver. |
+| Vehicle damage | Hitting a wall or running someone over does no damage (`Vehicle::ApplyVehicleCollisionDamageToEntity@00580830`, `Vehicle::ApplyVehicleSpeedCrashDamage@00588ab0`). A wreck's `...Overlay` sequence, drawn over the explosion, isn't drawn, and a targeted shot can't single out the driver. The repair of a vehicle that names a "Required Repair Object" isn't ported; no shipped vehicle names one. |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
