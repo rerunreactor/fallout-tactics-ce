@@ -454,6 +454,16 @@ struct LiveEntity {
     float vWidth = 0.0f, vLength = 0.0f, vHeight = 0.0f;
     // Vehicle+0x5d5: when its turn in turn-based play runs out, in world ms.
     int64_t turnEndMs = 0;
+    // The rounds in the vehicle's main weapon while nobody holds it, and the
+    // map entity that draws it (a `VehicleWeapon` of its own), or -1.
+    int32_t turretAmmo = 0;
+    int32_t turretEntity = -1;
+    // A gunner holds the vehicle's gun (`inGunnerHands`): which vehicle's,
+    // and the hand weapon it put aside to do so.
+    int32_t gunnerHolds = -1;
+    WeaponDef stashedWeapon;
+    int32_t stashedAmmo = 0;
+    bool stashedUnarmed = false;
     int32_t inVehicle = -1;           // the vehicle this actor is riding, or -1
     // A rider is off the map: `Vehicle::MaybeUseEntity` takes it out of the
     // world grid (`Entity::RemoveEntityFromGridAndClearBounds`), so it isn't
@@ -1197,6 +1207,9 @@ private:
     bool VehicleStep(LiveEntity& e);
     void VehicleDamaged(LiveEntity& v, bool wasDisabled, const std::string& damageType);
     void VehicleTurnThink();
+    void GunnerTakesGun(int32_t gunner);
+    void GunnerReturnsGun(int32_t gunner);
+    void AimTurret(const LiveEntity& gunner, const LiveEntity& target);
     // The most AP the actor can hold: its maximum, less the driving cost.
     float ApCap(const LiveEntity& e) const;
     void VehicleWrecked(LiveEntity& v, const std::string& damageType);

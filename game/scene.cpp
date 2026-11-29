@@ -968,6 +968,13 @@ void Scene::ResolveEntities() {
             if (pe != nullptr) ReadWeapon(*pe, &e.vehicleWeapon);
             ReadWeapon(inst.esh, &e.vehicleWeapon);
             e.isTurret = true;
+            // Its rounds, as for a hand weapon: the `Count` of the ammunition
+            // entity its `Ammo` slot refers to, else a full magazine.
+            e.turretAmmo = e.vehicleWeapon.magazine;
+            if (const EntityInstance* am = ResolveRef(inst.esh, "Ammo")) {
+                int32_t count = -1;
+                if (am->esh.GetInt("Count", &count) && count >= 0) e.turretAmmo = count;
+            }
         }
         if (isSquad) {
             m_squad.push_back(static_cast<int32_t>(m_entities.size()));
@@ -3889,6 +3896,7 @@ bool Scene::OrderAttack(int32_t attackerIdx, int32_t targetIdx, std::string* why
     a.path.clear();
     SetFacingFromVector(a, static_cast<float>(t.world[0] - a.world[0]),
                         static_cast<float>(t.world[2] - a.world[2]));
+    AimTurret(a, t);
     a.attackTarget = targetIdx;
     a.attackResolved = false;
     a.attackChance = terms.total;
@@ -7521,8 +7529,15 @@ void Scene::AttachTurrets() {
             }
         }
         if (best >= 0 && !m_entities[static_cast<size_t>(best)].vehicleWeapon.valid) {
-            m_entities[static_cast<size_t>(best)].vehicleWeapon = t.vehicleWeapon;
-            m_entities[static_cast<size_t>(best)].gunnerEnabled = true;
+            LiveEntity& v = m_entities[static_cast<size_t>(best)];
+            v.vehicleWeapon = t.vehicleWeapon;
+            v.turretAmmo = t.turretAmmo;
+            v.gunnerEnabled = true;
+            v.turretEntity = static_cast<int32_t>(&t - m_entities.data());
+            // `VehicleWeapon::DoEngineThink @005d5de0` puts the turret where
+            // its vehicle is, every think; its sprite sits it on top.
+            SetEntityWorldPos(t, v.wpos);
+            SetFacingFromVector(t, std::sin(v.heading), std::cos(v.heading));
         }
     }
 }
@@ -7616,6 +7631,7 @@ bool Scene::VehicleMount(int32_t actor, int32_t vehicle, std::string* whyNot) {
     if (seated >= 0) {
         if (v.gunnerEnabled && v.gunner < 0) {
             v.gunner = seated;
+            GunnerTakesGun(seated);
         } else {
             v.passengers.push_back(seated);
         }
@@ -7667,12 +7683,16 @@ bool Scene::VehicleDismount(int32_t actor, int32_t exitX, int32_t exitZ, std::st
         consider(v.gunner);
         for (int32_t p : v.passengers) consider(p);
         if (best >= 0) {
-            if (v.gunner == best) v.gunner = -1;
+            if (v.gunner == best) {
+                GunnerReturnsGun(best);
+                v.gunner = -1;
+            }
             v.passengers.erase(std::remove(v.passengers.begin(), v.passengers.end(), best),
                                v.passengers.end());
             v.driver = best;
         }
     } else if (v.gunner == actor) {
+        GunnerReturnsGun(actor);
         v.gunner = -1;
     } else {
         v.passengers.erase(std::remove(v.passengers.begin(), v.passengers.end(), actor),
@@ -7705,15 +7725,56 @@ bool Scene::VehicleFire(int32_t vehicle, int32_t target, std::string* whyNot) {
     }
     // `VehicleWeapon::BeginAttackAnEntity @005d64f0` fires the turret; the
     // resolution is `VehicleWeapon::ResolveCombatMessageForAttacker @005d70c0`,
-    // which is the same combat message the actors use.  Here the gunner takes
-    // the shot with the turret in hand, which is what the damage numbers say
-    // it amounts to.
-    LiveEntity& g2 = m_entities[static_cast<size_t>(v.gunner)];
-    const WeaponDef saved = g2.weapon;
-    g2.weapon = v.vehicleWeapon;
-    const bool ok = OrderAttack(v.gunner, target, whyNot);
-    if (!ok) g2.weapon = saved;
-    return ok;
+    // which is the same combat message the actors use.  The gunner has the
+    // gun in hand (see GunnerTakesGun), so it is the gunner's attack.
+    return OrderAttack(v.gunner, target, whyNot);
+}
+
+// `VehicleWeapon::TurretMaybeRelated @005d5b60` turns the turret to what the
+// gunner aims at.  RECONSTRUCTION: the original turns it at a limited rate;
+// here it faces the target at once.
+void Scene::AimTurret(const LiveEntity& gunner, const LiveEntity& target) {
+    if (gunner.gunnerHolds < 0) return;
+    const LiveEntity& v = m_entities[static_cast<size_t>(gunner.gunnerHolds)];
+    if (v.turretEntity < 0) return;
+    SetFacingFromVector(m_entities[static_cast<size_t>(v.turretEntity)],
+                        static_cast<float>(target.world[0] - v.world[0]),
+                        static_cast<float>(target.world[2] - v.world[2]));
+}
+
+// `Vehicle::Vehicle_AssignPilotToSeat @0058cde0`: the vehicle's "Main
+// Weapon" goes into the gunner's hand (`Actor::EquipItem`, slot 0x4f8), not
+// to be removed (`SetCanBeRemovedFlag`), so the gunner's ordinary attack
+// fires it.  The hand's own weapon is kept aside until the gunner gets up.
+void Scene::GunnerTakesGun(int32_t gunner) {
+    LiveEntity& g = m_entities[static_cast<size_t>(gunner)];
+    const LiveEntity& v = m_entities[static_cast<size_t>(g.inVehicle)];
+    if (!v.vehicleWeapon.valid || g.gunnerHolds >= 0) return;
+    g.stashedWeapon = g.weapon;
+    g.stashedAmmo = g.ammo;
+    g.stashedUnarmed = g.unarmedHand[0];
+    g.weapon = v.vehicleWeapon;
+    // The turret's own Display Name is empty; the hand shows the vehicle's.
+    if (g.weapon.displayName.empty()) g.weapon.displayName = v.ShownName();
+    g.ammo = v.turretAmmo;
+    g.unarmedHand[0] = false;
+    g.gunnerHolds = g.inVehicle;
+    RefreshAmmoReserves();
+}
+
+// `TransferAttachedItemToInventory @0058cfa0`: the gun goes back to the
+// vehicle, with whatever rounds are left in it.
+void Scene::GunnerReturnsGun(int32_t gunner) {
+    LiveEntity& g = m_entities[static_cast<size_t>(gunner)];
+    if (g.gunnerHolds < 0) return;
+    LiveEntity& v = m_entities[static_cast<size_t>(g.gunnerHolds)];
+    v.turretAmmo = g.ammo;
+    g.weapon = g.stashedWeapon;
+    g.ammo = g.stashedAmmo;
+    g.unarmedHand[0] = g.stashedUnarmed;
+    g.stashedWeapon = WeaponDef();
+    g.gunnerHolds = -1;
+    RefreshAmmoReserves();
 }
 
 namespace {
@@ -7990,9 +8051,15 @@ bool Scene::VehicleStep(LiveEntity& v) {
         SetEntityWorldPos(v, pos);
     }
     SetFacingFromVector(v, fx, fz);
-    // The occupants ride along.
+    // The occupants ride along, and so does the turret, which turns with the
+    // hull until it is aimed.
     for (LiveEntity& p : m_entities) {
         if (p.inVehicle == self) SetEntityWorldPos(p, v.wpos);
+    }
+    if (v.turretEntity >= 0) {
+        LiveEntity& t = m_entities[static_cast<size_t>(v.turretEntity)];
+        SetEntityWorldPos(t, v.wpos);
+        SetFacingFromVector(t, fx, fz);
     }
     return true;
 }
@@ -9188,6 +9255,8 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
     LiveEntity& e = m_entities[static_cast<size_t>(entity)];
     if (!e.isCombatant) return fail("not an actor");
     if (from == to) return fail("same slot");
+    // The vehicle's gun is fixed in the gunner's hand.
+    if (e.gunnerHolds >= 0 && (from == 0 || to == 0)) return fail("That cannot be removed.");
 
     // What is in `from`?
     LiveEntity::InvItem item;
@@ -9305,7 +9374,7 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
 bool Scene::SwapHands(int32_t index) {
     if (index < 0 || static_cast<size_t>(index) >= m_entities.size()) return false;
     LiveEntity& e = m_entities[static_cast<size_t>(index)];
-    if (!e.isCombatant) return false;
+    if (!e.isCombatant || e.gunnerHolds >= 0) return false;
     e.handSelected = e.handSelected == 0 ? 1 : 0;
     return true;
 }
