@@ -1207,6 +1207,12 @@ private:
     bool VehicleStep(LiveEntity& e);
     void VehicleDamaged(LiveEntity& v, bool wasDisabled, const std::string& damageType);
     void VehicleTurnThink();
+    std::vector<int32_t> VehicleTouches(const LiveEntity& v, float x, float z,
+                                        float heading) const;
+    void VehicleDamageBand(const LiveEntity& v, bool self, int32_t* lo, int32_t* hi) const;
+    void VehicleHit(LiveEntity& v, int32_t from, LiveEntity& t);
+    void VehicleCollisionDamage(LiveEntity& v, const std::vector<int32_t>& touched, float speed);
+    void VehicleCrashDamage(LiveEntity& v, float speed);
     void GunnerTakesGun(int32_t gunner);
     void GunnerReturnsGun(int32_t gunner);
     void AimTurret(const LiveEntity& gunner, const LiveEntity& target);
