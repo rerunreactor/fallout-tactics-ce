@@ -463,10 +463,13 @@ void BandSelect(int32_t x0, int32_t y0, int32_t x1, int32_t y1, bool add) {
     for (size_t i = 0; i < ents.size(); ++i) {
         const LiveEntity& e = ents[i];
         if (!e.isCombatant || e.dead || e.playerIndex != mine) continue;
-        const int32_t rx0 = static_cast<int32_t>(e.rect[0] - g.camX);
-        const int32_t ry0 = static_cast<int32_t>(e.rect[1] - g.camY);
-        const int32_t rx1 = static_cast<int32_t>(e.rect[2] - g.camX);
-        const int32_t ry1 = static_cast<int32_t>(e.rect[3] - g.camY);
+        // A rider is off the map; the manual's "to select all squad members
+        // in a vehicle, drag select around the vehicle" is its vehicle's rect.
+        const LiveEntity& r = e.Aboard() ? ents[static_cast<size_t>(e.inVehicle)] : e;
+        const int32_t rx0 = static_cast<int32_t>(r.rect[0] - g.camX);
+        const int32_t ry0 = static_cast<int32_t>(r.rect[1] - g.camY);
+        const int32_t rx1 = static_cast<int32_t>(r.rect[2] - g.camX);
+        const int32_t ry1 = static_cast<int32_t>(r.rect[3] - g.camY);
         if (rx1 < x0 || rx0 > x1 || ry1 < y0 || ry0 > y1) continue;
         bool have = false;
         for (int32_t p : picked) have |= p == static_cast<int32_t>(i);
@@ -539,6 +542,90 @@ bool WorldClick(int32_t x, int32_t y, bool right, bool shift, bool ctrl) {
         return true;
     }
 
+    // The vehicle arms, `locale/gui/help.txt`'s "Ctrl-Left (on vehicle):
+    // Enter Vehicle" and "Ctrl-Left (out of vehicle): Exit Vehicle".
+    // `ProcessCombatTargetingAndTriggers` tests both before the select arm.
+    // A Ctrl-click on a vehicle is `CheckPlayerNearVisibleVehicleTrigger
+    // @004993a0`: every selected member who isn't aboard is ordered to use
+    // it (order 0x04, with the run bit), so they walk up and get in.  Any
+    // other Ctrl-click while a selected member is aboard
+    // (`AnyPlayerVehicleHasLegalTarget @00499810`) is
+    // `CheckPlayerVehicleTargetTrigger @00499690`: each rider in the
+    // selection gets the "disembark" order (0x25) towards the clicked point.
+    if (!right && ctrl && g.scenep->Selection().size() > 0) {
+        const std::vector<int32_t> sel = g.scenep->Selection();
+        if (hit >= 0 && ents[static_cast<size_t>(hit)].isVehicle) {
+            int ordered = 0;
+            std::string why;
+            for (int32_t s : sel) {
+                const LiveEntity& m = ents[static_cast<size_t>(s)];
+                if (m.dead || m.Aboard()) continue;
+                bool opened = false;
+                std::string w;
+                const bool run = RunFlagFor(m, shift || g.runByDefault);
+                if (g.scenep->UseEntity(s, hit, &w, &opened, run) ||
+                    m.pendingUse == hit) {
+                    ++ordered;
+                } else if (!w.empty()) {
+                    why = w;
+                }
+            }
+            if (ordered == 0 && !why.empty() && g.uiOn && g.ui.Ready()) g.ui.PushMessage(why);
+            std::printf("click (%d,%d) -> enter %s: %d of %zu ordered%s%s\n", x, y,
+                        ents[static_cast<size_t>(hit)].ShownName().c_str(), ordered, sel.size(),
+                        why.empty() ? "" : ": ", why.c_str());
+            return true;
+        }
+        bool anyAboard = false;
+        for (int32_t s : sel) {
+            anyAboard |= !ents[static_cast<size_t>(s)].dead && ents[static_cast<size_t>(s)].Aboard();
+        }
+        if (anyAboard) {
+            // `FindNearestTargetableTileOrEntity @0049c0b0`: the entity under
+            // the pointer, else the ground there.
+            int32_t wx = 0, wz = 0;
+            if (hit >= 0) {
+                wx = ents[static_cast<size_t>(hit)].world[0];
+                wz = ents[static_cast<size_t>(hit)].world[2];
+            } else if (!g.scenep->ScreenToGround(g.camX, g.camY, x, y, &wx, &wz)) {
+                std::printf("click (%d,%d) -> exit vehicle: no ground\n", x, y);
+                return true;
+            }
+            int out = 0;
+            std::string why;
+            for (int32_t s : sel) {
+                if (ents[static_cast<size_t>(s)].dead || !ents[static_cast<size_t>(s)].Aboard()) {
+                    continue;
+                }
+                std::string w;
+                if (g.scenep->VehicleDismount(s, wx, wz, &w)) {
+                    ++out;
+                } else {
+                    why = w;
+                }
+            }
+            if (out == 0 && !why.empty() && g.uiOn && g.ui.Ready()) g.ui.PushMessage(why);
+            std::printf("click (%d,%d) -> exit vehicle at world (%d,%d): %d got out%s%s\n", x, y,
+                        wx, wz, out, why.empty() ? "" : ": ", why.c_str());
+            return true;
+        }
+    }
+
+    // `ToggleActorOrVehicleSelectionAtEntity @00499be0`: a click on a vehicle
+    // of ours selects its driver (`ToggleVehicleDriverSelection @0049fcf0`).
+    if (!right && hit >= 0 && ents[static_cast<size_t>(hit)].isVehicle &&
+        ents[static_cast<size_t>(hit)].driver >= 0 &&
+        ents[static_cast<size_t>(hit)].playerIndex == mine) {
+        const int32_t drv = ents[static_cast<size_t>(hit)].driver;
+        if (ents[static_cast<size_t>(drv)].playerIndex == mine) {
+            if (shift) g.scenep->SelectToggle(drv);
+            else g.scenep->Select(drv);
+            std::printf("click (%d,%d) -> select driver %s%s\n", x, y,
+                        ents[static_cast<size_t>(drv)].ShownName().c_str(), shift ? " (add)" : "");
+            return true;
+        }
+    }
+
     if (!right && hitOurs) {
         // HandleEntityClickForSkillOrSelect's default arm.
         if (shift) g.scenep->SelectToggle(hit);
@@ -600,7 +687,7 @@ bool WorldClick(int32_t x, int32_t y, bool right, bool shift, bool ctrl) {
         const LiveEntity& obj = ents[static_cast<size_t>(hit)];
         const bool usable = obj.isContainer || obj.isCollectable || obj.isDoor ||
                             (obj.isCombatant && obj.dead) || obj.className == "Switch" ||
-                            obj.className == "Alarm";
+                            obj.className == "Alarm" || obj.isVehicle;
         if (usable) {
             int32_t actor = g.scenep->Selected();
             if (actor < 0 && !g.scenep->Selection().empty()) actor = g.scenep->Selection().front();
@@ -678,7 +765,20 @@ void RunOrders() {
                 ok = g.scenep->VehicleMount(static_cast<int32_t>(a[0]),
                                             static_cast<int32_t>(a[1]), &why);
             } else if (what == "dismount") {
-                ok = g.scenep->VehicleDismount(static_cast<int32_t>(std::atoll(arg.c_str())), &why);
+                // "i" or "i,x,z": the rider, and where to get out.
+                const int32_t i = static_cast<int32_t>(std::atoll(arg.c_str()));
+                int32_t ex = 0, ez = 0;
+                if (ft::ParseInts(arg.c_str(), 3, a)) {
+                    ex = static_cast<int32_t>(a[1]);
+                    ez = static_cast<int32_t>(a[2]);
+                } else if (i >= 0 && static_cast<size_t>(i) < g.scenep->Entities().size() &&
+                           g.scenep->Entities()[static_cast<size_t>(i)].Aboard()) {
+                    const auto& v = g.scenep->Entities()[static_cast<size_t>(
+                        g.scenep->Entities()[static_cast<size_t>(i)].inVehicle)];
+                    ex = v.world[0];
+                    ez = v.world[2];
+                }
+                ok = g.scenep->VehicleDismount(i, ex, ez, &why);
             } else if (what == "drive" && ft::ParseInts(arg.c_str(), 3, a)) {
                 ok = g.scenep->VehicleDrive(static_cast<int32_t>(a[0]), static_cast<int32_t>(a[1]),
                                             static_cast<int32_t>(a[2]), &why);
@@ -3347,6 +3447,9 @@ void Usage() {
                  "  left click on ground        move the selection (walk)\n"
                  "  shift + left click          run there\n"
                  "  ctrl + left click           force move to the same level\n"
+                 "  ctrl + left click a vehicle   the selection gets in\n"
+                 "  ctrl + left click elsewhere   selected riders get out there\n"
+                 "  left click our vehicle        select its driver\n"
                  "  left click on a squad member  select just him\n"
                  "  shift + left click on him     add / remove him (keys.cfg modSelect1..6)\n"
                  "  left click on an enemy      fire the active weapon at him\n"

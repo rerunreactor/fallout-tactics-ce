@@ -352,6 +352,21 @@ std::string Ui::PickCursor(Scene* scene) {
     if (!m_skillCursor.empty()) return haveHit ? "skill" : "cancelUse";
 
     const int32_t mine = scene->SpawnPlayer();
+    // 5. the vehicle arms, both on Ctrl (`DAT_008bdfa2` / `DAT_008bdfa3`, the
+    //    two Ctrl keys).  With a selected member aboard
+    //    (`AnyPlayerVehicleHasLegalTarget @00499810`) and nothing under the
+    //    pointer, vehicleOut; over a vehicle while a selected member is still
+    //    on foot (`AllPlayersVehicleTargetCheck @00499910` false), vehicleIn.
+    if (m_ctrl) {
+        bool anyAboard = false, anyOnFoot = false;
+        for (int32_t s : scene->Selection()) {
+            const LiveEntity& m = ents[static_cast<size_t>(s)];
+            if (m.dead) continue;
+            (m.Aboard() ? anyAboard : anyOnFoot) = true;
+        }
+        if (anyAboard && !haveHit) return "vehicleOut";
+        if (haveHit && ents[static_cast<size_t>(hit)].isVehicle && anyOnFoot) return "vehicleIn";
+    }
     if (haveHit) {
         const LiveEntity& t = ents[static_cast<size_t>(hit)];
         // 6a. one of mine -> select.
@@ -460,6 +475,19 @@ void Ui::Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H) {
     c.SetClip(0, 0, W, H);
     DrawGameBar(scene, &c);
     DrawDragGhost(scene, &c);
+    // The manual: "You can see a list of everyone in the vehicle by holding
+    // the mouse cursor over the vehicle for a moment.  The driver is the first
+    // person on the list."  The delay isn't recovered; the list shows at once.
+    if (m_tooltip.empty() && m_screen == UiScreen::None && m_mouseX >= 0 && m_mouseY >= 0 &&
+        m_mouseY < BarY()) {
+        const int32_t hit = scene->Pick(m_camX, m_camY, m_mouseX, m_mouseY);
+        if (hit >= 0 && scene->Entities()[static_cast<size_t>(hit)].isVehicle) {
+            for (int32_t o : scene->VehicleOccupants(hit)) {
+                if (!m_tooltip.empty()) m_tooltip += ", ";
+                m_tooltip += scene->Entities()[static_cast<size_t>(o)].ShownName();
+            }
+        }
+    }
     DrawTooltip(&c);
     // MILESTONE 18: the cursor is the LAST thing drawn, over everything.  The
     // original hides the OS cursor and draws its own -- `display.cursorMode`

@@ -96,7 +96,10 @@ These are the game's own bindings, taken from its `help.txt` and `keys.cfg`. `fo
 | Left click on an enemy | Fire the active weapon |
 | Right click | Fire. Ctrl + right click forces fire. |
 | Left click on a person | Talk, if they have something to say |
-| Left click on an object | Use it: open a container or corpse, pick up an item, work a door |
+| Left click on an object | Use it: open a container or corpse, pick up an item, work a door, get in a vehicle |
+| Ctrl + left click on a vehicle | The selected members get in |
+| Ctrl + left click elsewhere | The selected members who are in a vehicle get out there |
+| Left click on your vehicle | Select its driver |
 | F1–F6, Shift + F1–F6 | Select member 1–6; add member 1–6 |
 | F12 | Select the whole squad |
 | F7–F11, Ctrl + F7–F11 | Recall or store a selection group |
@@ -223,7 +226,7 @@ Some values need explaining:
 | `--loot-take N:i`, `--loot-put N:i` | Move a row between the two halves of the loot window. |
 | `--loot-all N:1`, `--loot-close N:1` | The loot window's take-all button; close the window. |
 | `--sentry N:i,off\|scout\|on` | A squad member's sentry mode. |
-| `--vehicle N:<verb>:<args>` | `mount:actor,vehicle`, `dismount:actor`, `drive:vehicle,x,z` or `fire:vehicle,target`. |
+| `--vehicle N:<verb>:<args>` | `mount:actor,vehicle`, `dismount:actor[,x,z]`, `drive:vehicle,x,z` or `fire:vehicle,target`. |
 | `--ui-screen N:<name>` | Open `inventory`, `character`, `pipboy`, `skilldex` or `menu`, or `none` to close. |
 | `--ui-action N:<action>` | Act as if the key bound to a `keys.cfg` action had been pressed. |
 | `--ui-hover N:x,y`, `--ui-click N:x,y` | Move the pointer; click. |
