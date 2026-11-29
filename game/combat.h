@@ -22,6 +22,7 @@
 #ifndef GAME_COMBAT_H
 #define GAME_COMBAT_H
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -63,6 +64,19 @@ public:
     }
     // The `__ftol` the callers wrap every roll in: truncation toward zero.
     int32_t RangeI(float lo, float hi) { return static_cast<int32_t>(Range(lo, hi)); }
+    // `RandGaussianInRange @00708580`: Box-Muller on two draws, scaled by
+    // `_DAT_00808bb0` (1/32767) and `_DAT_00831b30` (2pi/65535), centred on the
+    // middle of [lo, hi] with a spread of (hi - lo) / (2k), then clamped.
+    float Gaussian(float lo, float hi, float k) {
+        const float u1 = static_cast<float>(Rand15()) * (1.0f / 32767.0f);
+        const float u2 = static_cast<float>(Rand15()) * 9.5875126e-05f;
+        const double r = std::sqrt(std::log(static_cast<double>(u1)) * -2.0);
+        const double z = r * std::cos(static_cast<double>(u2));
+        float v = static_cast<float>((z / (k + k) + 0.5) * (hi - lo) + lo);
+        if (!(hi > v)) v = hi;
+        if (lo > v) v = lo;
+        return v;
+    }
 
 private:
     uint32_t m_state;

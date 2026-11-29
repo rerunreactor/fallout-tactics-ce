@@ -367,6 +367,16 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
 
     BuildNavGrid();
     AttachTurrets();
+    // A vehicle that comes in disabled -- mission 19's tank is stored at 60
+    // hit points with `currentAction` "Broken" -- shows its "Broken"
+    // sequence, as `Vehicle::ApplyAttackResultToEntity` puts one up when it
+    // is shot below a fifth of its hit points.
+    for (LiveEntity& e : m_entities) {
+        if (e.isVehicle && IsLegalTarget(e) && VehicleDisabled(e)) {
+            e.action = "Broken";
+            SetAnimationType(e, "Broken");
+        }
+    }
     RefreshDynamicBlockers();
     size_t walkable = 0;
     for (int32_t i = 0; i < m_nav.nx * m_nav.nz; ++i) {
@@ -6934,7 +6944,11 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
     else if (IEq(skill, "firstAid") || IEq(skill, "doctor")) {
         legal = isActorT && !t.dead;
     } else if (IEq(skill, "science")) legal = !isActorT;
-    else if (IEq(skill, "repair")) legal = !isActorT || t.dead;
+    // `Vehicle::IsValidTargetForSkill @0058c110`: a vehicle can be repaired
+    // while it is damaged and not wrecked -- a wreck is beyond repair.
+    else if (IEq(skill, "repair")) {
+        legal = t.isVehicle ? (t.hp < t.maxHp && IsLegalTarget(t)) : (!isActorT || t.dead);
+    }
     if (!legal) {
         say("That target is invalid.");
         return false;
@@ -7120,6 +7134,44 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
             say(t.ShownName() + " was healed for " + std::to_string(heal) + " hitpoints.");
         }
         if (helper >= 0) ConsumeHelper(a, helper);
+        Logf("%s", msg.c_str());
+        return true;
+    }
+
+    // ----- REPAIR A VEHICLE: `Vehicle::ApplySkillToTargetEntity @0058b4c0` ---
+    // The ordinary arm: the repair item is used up whatever the roll, and a
+    // success restores a Gaussian amount (`Vehicle::IncreaseAttributeByRange
+    // @0058e7b0`, `k` = 4) between 2a and 3.5a hit points, plus one, where a
+    // is 35% of the Repair skill.  Its other arm, for a vehicle that names a
+    // "Required Repair Object", isn't ported: no shipped vehicle names one.
+    if (IEq(skill, "repair") && t.isVehicle) {
+        const SkillRoll r = RollSkill(&m_rng, chance);
+        if (helper >= 0) ConsumeHelper(a, helper);
+        if (!r.success) {
+            say(a.ShownName() + " failed to repair that.");         // log_repairFail
+            Logf("%s", msg.c_str());
+            return false;
+        }
+        const int32_t base = chance * 35 / 100;
+        const int32_t lo = base * 200 / 100, hi = base * 350 / 100;
+        int32_t amount = static_cast<int32_t>(
+            m_rng.Gaussian(static_cast<float>(lo), static_cast<float>(hi), 4.0f));
+        amount = std::max(lo, std::min(hi, amount)) + 1;
+        const bool wasDisabled = VehicleDisabled(t);
+        t.hp = std::min(t.maxHp, t.hp + amount);
+        if (t.hp >= t.maxHp) {
+            say(t.ShownName() + " was fully repaired.");             // log_repairFull
+        } else {
+            say(t.ShownName() + " was repaired for " + std::to_string(amount) +
+                " points of damage.");                                // log_repair
+        }
+        // `FinishedAnimationSequenceMaybe` (slot 0x50) puts a vehicle that is
+        // no longer disabled back to rest: "Idle" with a driver, "Parked"
+        // without.
+        if (wasDisabled && !VehicleDisabled(t)) {
+            t.action = t.driver >= 0 ? "Idle" : "Parked";
+            SetAnimationType(t, t.action);
+        }
         Logf("%s", msg.c_str());
         return true;
     }
