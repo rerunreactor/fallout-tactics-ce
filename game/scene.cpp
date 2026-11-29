@@ -5061,7 +5061,7 @@ bool Scene::FightIsOver() const {
             const int32_t t = m_ai[static_cast<size_t>(e.ai)].currentTarget;
             if (t < 0 || static_cast<size_t>(t) >= m_entities.size()) continue;
             const LiveEntity& target = m_entities[static_cast<size_t>(t)];
-            if (target.isCombatant && !target.dead) return false;
+            if (IsLegalTarget(target)) return false;
         }
     }
     return true;
