@@ -436,10 +436,22 @@ struct LiveEntity {
     int32_t driver = -1;              // Vehicle.ct_.driver
     int32_t gunner = -1;
     std::vector<int32_t> passengers;
-    float vel[3] = {0, 0, 0};         // Vehicle.ct_.velx/vely/velz
+    float vel[3] = {0, 0, 0};         // Vehicle.ct_.velx/vely/velz, m/s
     bool destReached = true;          // Vehicle.ct_.destreached
     bool inReverse = false;           // Vehicle.ct_.inreverse
+    bool vrun = false;                // Vehicle+0x571: driving at a run
     float vdest[3] = {0, 0, 0};       // Vehicle.ct_.destx/desty/destz
+    // The points still to come after `vdest`, with their run bits: the two
+    // lists at Vehicle+0x58b and +0x597.
+    struct Waypoint { float x, z; bool run; };
+    std::vector<Waypoint> vqueue;
+    // The heading, `atan2(fx, fz)` of the forward row of the orientation
+    // matrix at Entity+0x76, in [0, 2pi).  A vehicle turns smoothly, so it is
+    // kept here rather than rebuilt from the sprite direction.
+    float heading = 0.0f;
+    // "Width", "Length" and "Height", metres: the box
+    // `Vehicle::GetVehicleBoundingBox @005818a0` collides with.
+    float vWidth = 0.0f, vLength = 0.0f, vHeight = 0.0f;
     int32_t inVehicle = -1;           // the vehicle this actor is riding, or -1
     // A rider is off the map: `Vehicle::MaybeUseEntity` takes it out of the
     // world grid (`Entity::RemoveEntityFromGridAndClearBounds`), so it isn't
@@ -862,8 +874,13 @@ public:
     // times the square of the actor's injuries, or 0 when unconscious or dead.
     // The port has no injuries, so it is the skill.
     int32_t PilotSkill(const LiveEntity& a) const;
-    // `Vehicle::SetDestination @005800b0`.
-    bool VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, std::string* whyNot);
+    // `Vehicle::SetDestination @005800b0`: the driver's move order (case 0 of
+    // `Actor::ActOnControllerCommand`, `Actor_HandleGoToCommandOrQueueAttack
+    // @00546100`) hands the point to the vehicle, with the run bit.
+    // `append` adds the point after the ones already set, as the order's
+    // append bit does, instead of replacing them.
+    bool VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, bool run,
+                      std::string* whyNot, bool append = false);
     // `VehicleWeapon::BeginAttackAnEntity @005d64f0` through the gunner.
     bool VehicleFire(int32_t vehicle, int32_t target, std::string* whyNot);
     std::vector<int32_t> Vehicles() const;
@@ -1171,6 +1188,11 @@ private:
     bool DoorwayOccupied(const LiveEntity& door) const;
     int32_t DoorInStep(const LiveEntity& e, int32_t wx, int32_t wz) const;
     bool VehicleStep(LiveEntity& e);
+    void VehicleStop(LiveEntity& v);
+    // `hit` gets the solid entity it ran into, or -1 for the map itself.
+    bool VehicleBoxBlocked(const LiveEntity& v, float x, float z, float heading,
+                           int32_t* hit = nullptr) const;
+    float HeadingOf(const LiveEntity& e) const;
     void SetDoorState(LiveEntity& e, const std::string& state);
     // `Door::SoundRelated1 @005b0850` for its three lock sounds.
     enum class DoorLockSound { kRattle, kUnlocked, kPicked };

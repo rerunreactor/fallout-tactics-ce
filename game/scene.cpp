@@ -906,6 +906,9 @@ void Scene::ResolveEntities() {
             vf("Max Speed", &e.maxSpeed);
             vf("Max Run Speed", &e.maxRunSpeed);
             vf("Turning Rate", &e.turnRate);
+            vf("Width", &e.vWidth);
+            vf("Length", &e.vLength);
+            vf("Height", &e.vHeight);
             vi("Num Passangers", &e.seats);
             if (const Esh* src = vpick("Gunner Enabled")) src->GetBool("Gunner Enabled",
                                                                       &e.gunnerEnabled);
@@ -928,6 +931,7 @@ void Scene::ResolveEntities() {
                 (void)inner;
             }
             e.destReached = true;
+            e.heading = HeadingOf(e);
         }
         // A turret can also be a map entity of its own -- mission19 places
         // `vehicletankturret.ent` beside its damaged tank rather than nesting
@@ -2160,6 +2164,10 @@ void Scene::BuildNavGrid() {
         // bits are named in move.h; a tile that is neither Ethereal nor Window
         // is opaque, and the Cover bit doubles the penalty of one that is not.
         const uint16_t flags = m_world.protos[static_cast<size_t>(in.protoId)].header.flags;
+        if ((flags & kTileEthereal) == 0) {
+            m_nav.MarkBox(m_nav.solid, in.min[0], in.min[2], in.max[0], in.max[2], in.max[1],
+                          nullptr, 1);
+        }
         uint8_t cls = kLosSolid;
         if ((flags & (kTileEthereal | kTileWindow)) != 0) {
             cls = (flags & kTileCover) != 0 ? kLosBonusCover : kLosCover;
@@ -7304,11 +7312,9 @@ bool SlotAcceptsClass(int32_t slot, const std::string& cls) {
 // acceleration/velocity integrator, not the actors' animation-driven walk: it
 // takes the vehicle's own forward basis vector (`Entity.pad2d[3..5]`), scales
 // it by `Vehicle.ct_.acceleration`, negates it when `ct_.inreverse`, adds
-// gravity `_DAT_0080ca58` on the y axis when the collision test fails, and
-// integrates with the timestep `_DAT_0080ca54`.  Both of those data globals
-// are unresolved, so the integration below uses the scene's own 70 ms tick and
-// clamps to the `.ent`'s own "Max Speed" -- the two properties that ARE
-// recoverable.  A metre is four world units (mapview/NOTES.md 14).
+// gravity `_DAT_0080ca58` (9.8) on the y axis off the ground, and integrates
+// with the fixed timestep `_DAT_0080ca54` (0.06 s) once per engine think; see
+// VehicleStep.  A metre is four world units (mapview/NOTES.md 14).
 // ---------------------------------------------------------------------------
 // Attach every standalone `VehicleWeapon` to the nearest `Vehicle`.
 void Scene::AttachTurrets() {
@@ -7488,30 +7494,6 @@ bool Scene::VehicleDismount(int32_t actor, int32_t exitX, int32_t exitZ, std::st
     return true;
 }
 
-bool Scene::VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, std::string* whyNot) {
-    if (vehicle < 0 || static_cast<size_t>(vehicle) >= m_entities.size()) {
-        if (whyNot) *whyNot = "no vehicle";
-        return false;
-    }
-    LiveEntity& v = m_entities[static_cast<size_t>(vehicle)];
-    if (!v.isVehicle) {
-        if (whyNot) *whyNot = "not a vehicle";
-        return false;
-    }
-    // `Vehicle::Move` bails at once when the driver slot is empty or the driver
-    // is unconscious (l.6345-6371).
-    if (v.driver < 0) {
-        if (whyNot) *whyNot = "no driver";
-        return false;
-    }
-    v.vdest[0] = static_cast<float>(worldX);
-    v.vdest[1] = static_cast<float>(v.world[1]);
-    v.vdest[2] = static_cast<float>(worldZ);
-    v.destReached = false;
-    Logf("%s drives to world (%d, %d)", v.label.c_str(), worldX, worldZ);
-    return true;
-}
-
 bool Scene::VehicleFire(int32_t vehicle, int32_t target, std::string* whyNot) {
     if (vehicle < 0 || static_cast<size_t>(vehicle) >= m_entities.size()) {
         if (whyNot) *whyNot = "no vehicle";
@@ -7539,34 +7521,275 @@ bool Scene::VehicleFire(int32_t vehicle, int32_t target, std::string* whyNot) {
     return ok;
 }
 
-// One tick of `Vehicle::Move`.
-bool Scene::VehicleStep(LiveEntity& v) {
-    if (v.destReached || v.driver < 0) return false;
-    const float dx = v.vdest[0] - v.wpos[0] * kEntityWorldScale;
-    const float dz = v.vdest[2] - v.wpos[2] * kEntityWorldScale;
-    const float dist = std::sqrt(dx * dx + dz * dz);
-    // "Max Speed" is metres per second; a metre is four world units and a tick
-    // is 70 ms (NOTES.md 2, 14).
-    const float top = (v.maxSpeed > 0 ? v.maxSpeed : 2.0f) * 4.0f * kTickMs / 1000.0f;
-    const float a = (v.accel > 0 ? v.accel : 1.0f) * 4.0f * kTickMs / 1000.0f;
-    float speed = std::sqrt(v.vel[0] * v.vel[0] + v.vel[2] * v.vel[2]);
-    speed = std::min(top, speed + a);
-    if (dist <= speed || dist <= 1.0f) {
-        int32_t nx = static_cast<int32_t>(v.vdest[0]), nz = static_cast<int32_t>(v.vdest[2]);
-        PlaceEntity(static_cast<int32_t>(&v - m_entities.data()), nx, nz);
-        v.destReached = true;
-        v.vel[0] = v.vel[2] = 0;
-        Logf("%s arrives at world (%d, %d)", v.label.c_str(), nx, nz);
-    } else {
-        v.vel[0] = dx / dist * speed;
-        v.vel[2] = dz / dist * speed;
-        const int32_t nx = v.world[0] + static_cast<int32_t>(v.vel[0]);
-        const int32_t nz = v.world[2] + static_cast<int32_t>(v.vel[2]);
-        PlaceEntity(static_cast<int32_t>(&v - m_entities.data()), nx, nz);
-        SetFacingFromVector(v, v.vel[0], v.vel[2]);
+namespace {
+
+// `Vehicle::Move`'s and `Vehicle::TurnVehicle`'s constants, read from .rdata.
+constexpr float kVehicleStep = 0.06f;           // _DAT_0080ca54, seconds per Move
+constexpr float kVehicleFriction = 0.82f;       // _DAT_0080ca50
+constexpr float kVehicleArrive = 3.0f;          // _DAT_0080a6ec, metres
+constexpr float kVehicleReverseDeg = 120.0f;    // _DAT_0080ca5c
+constexpr float kVehicleRunTurn = 1.5f;         // _DAT_00809580
+constexpr float kDegToRad = 0.017453292f;       // _DAT_008095c0
+constexpr float kPi = 3.14159265f;
+constexpr float kTwoPi = 6.28318531f;
+
+// `GetCreatureSizeCategoryString @0062c620`'s "large" list.
+bool IsLargeCreature(const std::string& race) {
+    static const char* const kLarge[] = {"RobotPacification", "RobotLifter", "RobotTank",
+                                         "RobotBehemoth",     "Brahmin",     "GunTurret01",
+                                         "PipBoy"};
+    for (const char* r : kLarge) {
+        if (race == r) return true;
     }
-    // The occupants ride along.
+    return false;
+}
+
+}  // namespace
+
+float Scene::HeadingOf(const LiveEntity& e) const {
+    // The sprite direction back to `atan2(fx, fz)`; see SetFacingFromVector.
+    if (e.dirCount <= 0) return 0.0f;
+    return static_cast<float>(e.direction) * kTwoPi / static_cast<float>(e.dirCount);
+}
+
+// `Vehicle::CheckBoundingBoxCollisionEntities @00580d80` and
+// `Vehicle::CanMoveToEitherPosition @00580c90`.  The original sweeps the
+// vehicle's own box -- "Width" by "Length" metres, turned to its heading --
+// through the tile geometry and the entities in it.  Here the box is walked
+// over the navigation grid: a cell with no floor stops it, and so does one
+// under a tile that isn't Ethereal ("walk through") and rises more than the
+// one-unit step a vehicle climbs.  Of the entities,
+// `IsEntityLargeCreatureSize @005806f0` decides what is solid: another
+// vehicle, a large creature, and any object that isn't an actor.  An actor of
+// normal size is driven through.  RECONSTRUCTION: the grid stands in for the
+// original's tile lines, and closed doors stand for the solid objects.
+bool Scene::VehicleBoxBlocked(const LiveEntity& v, float x, float z, float heading,
+                              int32_t* hit) const {
+    if (hit != nullptr) *hit = -1;
+    const float halfW = std::max(0.5f, v.vWidth * 0.5f) * kEntityWorldScale;
+    const float halfL = std::max(0.5f, v.vLength * 0.5f) * kEntityWorldScale;
+    const float fx = std::sin(heading), fz = std::cos(heading);   // forward
+    const float rx = fz, rz = -fx;                                 // right
+    const float cx = x * kEntityWorldScale, cz = z * kEntityWorldScale;
+    // `Move` lets a blocked vehicle up a step of `DAT_008bc840` = 1 / 4 m --
+    // one world unit -- and no more, so ground that rises higher than that
+    // above the vehicle stops it too.
+    const int32_t climb = v.world[1] + 1;
+    for (float a = -halfL; a <= halfL; a += 1.0f) {
+        for (float b = -halfW; b <= halfW; b += 1.0f) {
+            const int32_t wx = static_cast<int32_t>(std::lround(cx + fx * a + rx * b));
+            const int32_t wz = static_cast<int32_t>(std::lround(cz + fz * a + rz * b));
+            const int32_t gx = m_nav.CellX(wx), gz = m_nav.CellZ(wz);
+            if (!m_nav.In(gx, gz) || !m_nav.HasFloor(gx, gz)) return true;
+            if (m_nav.solid[m_nav.Idx(gx, gz)] != 0) return true;
+            if (m_nav.Surface(gx, gz) > climb) return true;
+        }
+    }
+    // The solid entities, by their own footprints.
+    const float reach = std::max(halfW, halfL);
+    for (const LiveEntity& o : m_entities) {
+        if (&o == &v || o.dead || o.hidden || o.Aboard()) continue;
+        bool solid = false;
+        if (o.isVehicle) solid = true;
+        else if (o.isActor) solid = IsLargeCreature(o.raceType);
+        else if (o.isDoor) solid = !o.doorOpen;   // a vehicle can't open one
+        if (!solid) continue;
+        const float ox = static_cast<float>(o.world[0]) - cx;
+        const float oz = static_cast<float>(o.world[2]) - cz;
+        const float oh = static_cast<float>(std::max(o.bbox[0], o.bbox[2])) * 0.5f;
+        if (std::fabs(ox) > reach + oh || std::fabs(oz) > reach + oh) continue;
+        // The other box's centre in this vehicle's frame, against the sum of
+        // the half-extents.
+        const float along = ox * fx + oz * fz, across = ox * rx + oz * rz;
+        const float ow = o.isVehicle ? std::max(0.5f, o.vWidth * 0.5f) * kEntityWorldScale : oh;
+        if (std::fabs(along) < halfL + ow && std::fabs(across) < halfW + ow) {
+            if (hit != nullptr) *hit = static_cast<int32_t>(&o - m_entities.data());
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Scene::VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, bool run,
+                         std::string* whyNot, bool append) {
+    auto fail = [&](const char* w) {
+        if (whyNot) *whyNot = w;
+        return false;
+    };
+    if (vehicle < 0 || static_cast<size_t>(vehicle) >= m_entities.size()) return fail("no vehicle");
+    LiveEntity& v = m_entities[static_cast<size_t>(vehicle)];
+    if (!v.isVehicle) return fail("not a vehicle");
+    // `Vehicle::SetDestination @005800b0` does nothing for a disabled
+    // vehicle, or when the driver is missing, unconscious or no longer a
+    // legal target.
+    if (v.dead) return fail("That item is broken.");
+    if (v.driver < 0) return fail("no driver");
+    const LiveEntity& d = m_entities[static_cast<size_t>(v.driver)];
+    if (d.dead || d.knockedDown) return fail("Can not do that.");
+    // Not ported: a vehicle's turn of its own in turn-based play.
+    if (m_combatMode != 0) return fail("Can not do that.");
+    // Without the append bit the list is cleared first.  Either way the
+    // point goes on the end and the vehicle heads for the list's head.
+    if (append && !v.destReached) {
+        v.vqueue.push_back({static_cast<float>(worldX), static_cast<float>(worldZ), run});
+        Logf("%s will then drive to world (%d, %d)", v.ShownName().c_str(), worldX, worldZ);
+        return true;
+    }
+    v.vqueue.clear();
+    v.vdest[0] = static_cast<float>(worldX);
+    v.vdest[1] = static_cast<float>(v.world[1]);
+    v.vdest[2] = static_cast<float>(worldZ);
+    // `+0x571 = run && Vehicle::CanRun()`, and CanRun is "legal target, not
+    // disabled", which every vehicle reaching here is.
+    v.vrun = run;
+    v.destReached = false;
+    // Reverse when the point is more than 120 degrees off the nose, and
+    // never at a run: "you cannot move in high speed while going in reverse".
+    const float dx = v.vdest[0] / kEntityWorldScale - v.wpos[0];
+    const float dz = v.vdest[2] / kEntityWorldScale - v.wpos[2];
+    const float len = std::sqrt(dx * dx + dz * dz);
+    const bool wasReverse = v.inReverse;
+    v.inReverse = false;
+    if (len > 0.0f) {
+        const float c = std::max(-1.0f, std::min(1.0f, (dx * std::sin(v.heading) +
+                                                        dz * std::cos(v.heading)) / len));
+        if (std::acos(c) / kDegToRad > kVehicleReverseDeg) {
+            v.inReverse = true;
+            v.vrun = false;
+        }
+    }
+    // Already rolling: the gear change swaps the sequence.
+    if ((v.action == "Driving" || v.action == "Reversing") && wasReverse != v.inReverse) {
+        v.action = v.inReverse ? "Reversing" : "Driving";
+        SetAnimationType(v, v.action);
+    }
+    Logf("%s drives to world (%d, %d)%s%s", v.ShownName().c_str(), worldX, worldZ,
+         v.inReverse ? " in reverse" : "", v.vrun ? ", fast" : "");
+    return true;
+}
+
+// `Vehicle::StopMovement @0057ffb0`: no destination, no velocity, and the
+// sequence a vehicle at rest shows (`Vehicle::FinishedAnimationSequenceMaybe
+// @00587470`): "Idle" with someone at the wheel, else "Parked".
+void Scene::VehicleStop(LiveEntity& v) {
+    v.destReached = true;
+    v.vqueue.clear();
+    v.vel[0] = v.vel[1] = v.vel[2] = 0.0f;
+    if (v.action == "Driving" || v.action == "Reversing") {
+        v.action = v.driver >= 0 ? "Idle" : "Parked";
+        SetAnimationType(v, v.action);
+    }
+}
+
+// One `Vehicle::Move @0057f080`, one per tick.  The velocity is integrated in
+// the vehicle's own frame: it accelerates along its nose (or its tail, in
+// reverse) at "Acceleration" m/s^2, the forward speed is held to "Max Speed",
+// or "Max Run Speed" at a run, and friction takes 18% of the sideways speed
+// every step -- and of the forward speed too when it runs against the gear
+// or the vehicle has arrived.  The step is the original's fixed 0.06 s.  The
+// port has no vertical physics: a vehicle sits on the navigation surface, so
+// the gravity and the bounce `Move` applies off the ground are left out.
+bool Scene::VehicleStep(LiveEntity& v) {
+    if (v.dead) return false;
     const int32_t self = static_cast<int32_t>(&v - m_entities.data());
+    if (v.driver < 0) v.destReached = true;
+    const bool driverOk = v.driver >= 0 && !m_entities[static_cast<size_t>(v.driver)].knockedDown;
+    const bool rolling = v.vel[0] != 0.0f || v.vel[2] != 0.0f;
+    if (v.destReached && !rolling) return false;
+    // `Vehicle::VehicleSoundRelated @0057eee0`: setting off puts the
+    // "Driving" or "Reversing" sequence on.
+    if (!v.destReached && v.action != "Driving" && v.action != "Reversing") {
+        v.action = v.inReverse ? "Reversing" : "Driving";
+        SetAnimationType(v, v.action);
+    }
+    // `Vehicle::VehicleMoveAndTurnRelated @005805f0` tries the turn and keeps
+    // it only when the turned box is clear; `Vehicle::TurnVehicle @00588830`
+    // turns at most "Turning Rate" degrees a step, half as much again at a
+    // run, the short way round, towards the point -- or with the tail
+    // towards it in reverse.
+    if (!v.destReached && driverOk) {
+        float dx = v.vdest[0] / kEntityWorldScale - v.wpos[0];
+        float dz = v.vdest[2] / kEntityWorldScale - v.wpos[2];
+        if (v.inReverse) {
+            dx = -dx;
+            dz = -dz;
+        }
+        if (dx != 0.0f || dz != 0.0f) {
+            float want = std::atan2(dx, dz);
+            if (want < 0.0f) want += kTwoPi;
+            const float rate = (v.vrun ? kVehicleRunTurn : 1.0f) * v.turnRate * kDegToRad;
+            float diff = want - v.heading;
+            if (diff > kPi) diff -= kTwoPi;
+            else if (diff < -kPi) diff += kTwoPi;
+            diff = std::max(-rate, std::min(rate, diff));
+            float h = v.heading + diff;
+            while (h < 0.0f) h += kTwoPi;
+            while (h >= kTwoPi) h -= kTwoPi;
+            if (!VehicleBoxBlocked(v, v.wpos[0], v.wpos[2], h)) v.heading = h;
+        }
+    }
+    const float fx = std::sin(v.heading), fz = std::cos(v.heading);   // the nose
+    const float rx = fz, rz = -fx;                                     // the right side
+    if (!v.destReached) {
+        const float g = v.inReverse ? -1.0f : 1.0f;
+        v.vel[0] += g * fx * v.accel * kVehicleStep;
+        v.vel[2] += g * fz * v.accel * kVehicleStep;
+    }
+    // Into the vehicle's frame.
+    float along = v.vel[0] * fx + v.vel[2] * fz;
+    float across = v.vel[0] * rx + v.vel[2] * rz;
+    const float top = v.vrun ? v.maxRunSpeed : v.maxSpeed;
+    along = std::max(-top, std::min(top, along));
+    if ((v.inReverse && along > 0.0f) || (!v.inReverse && along < 0.0f) || v.destReached) {
+        along *= kVehicleFriction;
+    }
+    across *= kVehicleFriction;
+    if (std::fabs(across) < 1.0f && v.destReached) {
+        VehicleStop(v);
+        return false;
+    }
+    v.vel[0] = fx * along + rx * across;
+    v.vel[2] = fz * along + rz * across;
+    // Within 3 m of the point is there.
+    {
+        const float dx = v.vdest[0] / kEntityWorldScale - v.wpos[0];
+        const float dz = v.vdest[2] / kEntityWorldScale - v.wpos[2];
+        if (!v.destReached && driverOk && dx * dx + dz * dz < kVehicleArrive * kVehicleArrive) {
+            if (v.vqueue.empty()) {
+                v.destReached = true;
+                Logf("%s arrives at world (%d, %d)", v.ShownName().c_str(), v.world[0], v.world[2]);
+            } else {
+                // The next point, and its own run bit.  The gear stays as it
+                // was set: `Move` doesn't redo SetDestination's reverse test.
+                v.vdest[0] = v.vqueue.front().x;
+                v.vdest[2] = v.vqueue.front().z;
+                v.vrun = v.vqueue.front().run;
+                v.vqueue.erase(v.vqueue.begin());
+            }
+        }
+    }
+    const float nx = v.wpos[0] + v.vel[0] * kVehicleStep;
+    const float nz = v.wpos[2] + v.vel[2] * kVehicleStep;
+    int32_t hit = -1;
+    if (VehicleBoxBlocked(v, nx, nz, v.heading, &hit)) {
+        // Something solid: `Move` turns the velocity round and stops.  The
+        // damage it does to both (`ApplyVehicleCollisionDamageToEntity`,
+        // `ApplyVehicleSpeedCrashDamage`) isn't ported.
+        Logf("%s hits %s at world (%d, %d)", v.ShownName().c_str(),
+             hit >= 0 ? m_entities[static_cast<size_t>(hit)].ShownName().c_str() : "an obstacle",
+             v.world[0], v.world[2]);
+        VehicleStop(v);
+        return false;
+    }
+    PlaceEntity(self, static_cast<int32_t>(std::lround(nx * kEntityWorldScale)),
+                static_cast<int32_t>(std::lround(nz * kEntityWorldScale)));
+    // PlaceEntity snaps to whole world units; keep the exact position.
+    {
+        const float pos[3] = {nx, v.wpos[1], nz};
+        SetEntityWorldPos(v, pos);
+    }
+    SetFacingFromVector(v, fx, fz);
+    // The occupants ride along.
     for (LiveEntity& p : m_entities) {
         if (p.inVehicle == self) SetEntityWorldPos(p, v.wpos);
     }

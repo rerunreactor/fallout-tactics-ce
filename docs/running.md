@@ -226,7 +226,7 @@ Some values need explaining:
 | `--loot-take N:i`, `--loot-put N:i` | Move a row between the two halves of the loot window. |
 | `--loot-all N:1`, `--loot-close N:1` | The loot window's take-all button; close the window. |
 | `--sentry N:i,off\|scout\|on` | A squad member's sentry mode. |
-| `--vehicle N:<verb>:<args>` | `mount:actor,vehicle`, `dismount:actor[,x,z]`, `drive:vehicle,x,z` or `fire:vehicle,target`. |
+| `--vehicle N:<verb>:<args>` | `mount:actor,vehicle`, `dismount:actor[,x,z]`, `drive:vehicle,x,z[,run]`, `queue:vehicle,x,z[,run]` (a further point after the current one) or `fire:vehicle,target`. |
 | `--ui-screen N:<name>` | Open `inventory`, `character`, `pipboy`, `skilldex` or `menu`, or `none` to close. |
 | `--ui-action N:<action>` | Act as if the key bound to a `keys.cfg` action had been pressed. |
 | `--ui-hover N:x,y`, `--ui-click N:x,y` | Move the pointer; click. |
