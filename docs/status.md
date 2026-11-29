@@ -232,9 +232,8 @@ There are no fades, no pitch variation, no music overlays and no vehicle engine 
 Our writer differs from the original's in these ways:
 
 - **Mission script state isn't saved or restored.** The script sections are copied from the map. When any save loads, ours or the original's, the mission's script restarts from the map's initial state, so a trigger that had already fired can fire again, such as one that counts what the squad carries.
-- **Object state isn't saved either.** A mission save keeps where each entity stands, and each actor's hit points, action points, hands and armour. Everything else comes back as the map has it:
+- **Object state isn't saved either.** A mission save keeps where each entity stands, each actor's and vehicle's hit points, each actor's action points, hands and armour, who rides in each vehicle and where, and the rounds left in a vehicle's gun. Everything else comes back as the map has it:
   - a door's open and locked states, and an Auto Close door's timer;
-  - who rides in a vehicle: riders come back on foot where it stands;
   - the state of a switch, a science console, an alarm (a broken one included), a light or a container;
   - what was taken from containers and corpses, and items picked up from the ground;
   - the mission's player kills and reputation, which live in the script state.

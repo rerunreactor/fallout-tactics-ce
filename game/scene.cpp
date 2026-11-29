@@ -367,6 +367,7 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
 
     BuildNavGrid();
     AttachTurrets();
+    SeatSavedRiders();
     // A vehicle that comes in disabled -- mission 19's tank is stored at 60
     // hit points with `currentAction` "Broken" -- shows its "Broken"
     // sequence, as `Vehicle::ApplyAttackResultToEntity` puts one up when it
@@ -7565,6 +7566,61 @@ bool SlotAcceptsClass(int32_t slot, const std::string& cls) {
 // VehicleStep.  A metre is four world units (mapview/NOTES.md 14).
 // ---------------------------------------------------------------------------
 // Attach every standalone `VehicleWeapon` to the nearest `Vehicle`.
+// The riders a save records: a vehicle's `driver`, `gunner` and `seat0` ..
+// `seat6` references, the same fields `Vehicle::MaybeUseEntity` fills.  A
+// shipped map leaves them all empty.
+void Scene::SeatSavedRiders() {
+    std::unordered_map<size_t, int32_t> byRecord;
+    for (size_t i = 0; i < m_entities.size(); ++i) {
+        byRecord[m_entities[i].misIndex] = static_cast<int32_t>(i);
+    }
+    auto indexOf = [&](const EntityInstance* rec) -> int32_t {
+        if (rec == nullptr) return -1;
+        const size_t r = static_cast<size_t>(rec - m_world.entityFile.entities.data());
+        const auto it = byRecord.find(r);
+        if (it == byRecord.end()) return -1;
+        const LiveEntity& a = m_entities[static_cast<size_t>(it->second)];
+        return a.isActor && !a.dead && !a.Aboard() ? it->second : -1;
+    };
+    for (size_t vi = 0; vi < m_entities.size(); ++vi) {
+        LiveEntity& v = m_entities[vi];
+        if (!v.isVehicle || v.misIndex >= m_world.entityFile.entities.size()) continue;
+        const Esh& esh = m_world.entityFile.entities[v.misIndex].esh;
+        auto seat = [&](int32_t a) {
+            LiveEntity& r = m_entities[static_cast<size_t>(a)];
+            r.inVehicle = static_cast<int32_t>(vi);
+            r.moving = false;
+            r.path.clear();
+            SetEntityWorldPos(r, v.wpos);
+        };
+        const int32_t d = indexOf(ResolveRef(esh, "driver"));
+        if (d >= 0) {
+            v.driver = d;
+            seat(d);
+        }
+        const int32_t g = indexOf(ResolveRef(esh, "gunner"));
+        if (g >= 0 && v.gunnerEnabled) {
+            v.gunner = g;
+            seat(g);
+            GunnerTakesGun(g);
+        }
+        for (int s = 0; s < 7; ++s) {
+            const int32_t p = indexOf(ResolveRef(esh, "seat" + std::to_string(s)));
+            if (p < 0) continue;
+            v.passengers.push_back(p);
+            seat(p);
+        }
+        if (v.driver >= 0) {
+            Logf("%s comes back with %zu aboard", v.ShownName().c_str(),
+                 VehicleOccupants(static_cast<int32_t>(vi)).size());
+            if (!VehicleDisabled(v)) {
+                v.action = "Idle";
+                SetAnimationType(v, "Idle");
+            }
+        }
+    }
+}
+
 void Scene::AttachTurrets() {
     for (LiveEntity& t : m_entities) {
         if (!t.isTurret || !t.vehicleWeapon.valid) continue;
@@ -7807,7 +7863,9 @@ void Scene::GunnerTakesGun(int32_t gunner) {
     g.stashedUnarmed = g.unarmedHand[0];
     g.weapon = v.vehicleWeapon;
     // The turret's own Display Name is empty; the hand shows the vehicle's.
-    if (g.weapon.displayName.empty()) g.weapon.displayName = v.ShownName();
+    if (g.weapon.displayName.empty()) {
+        g.weapon.displayName = v.displayName.empty() ? v.ShownName() : v.displayName;
+    }
     g.ammo = v.turretAmmo;
     g.unarmedHand[0] = false;
     g.gunnerHolds = g.inVehicle;
@@ -9946,17 +10004,22 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
         // vector the record being edited lives in, so no reference into it may
         // be held across the calls.
         int32_t hand1 = 0, magazine = 0, hand2 = 0, armour = 0;
-        if (e.weapon.valid) {
-            hand1 = addItem(e.weapon.path, "Weapon");
-            if (hand1 != 0 && e.weapon.magazine > 0) {
+        // A gunner's hand holds the vehicle's gun, which belongs to the
+        // vehicle; the save keeps the gunner's own weapon, and the load seats
+        // the gunner and hands the gun over again.
+        const WeaponDef& w1 = e.gunnerHolds >= 0 ? e.stashedWeapon : e.weapon;
+        const int32_t rounds = e.gunnerHolds >= 0 ? e.stashedAmmo : e.ammo;
+        if (w1.valid) {
+            hand1 = addItem(w1.path, "Weapon");
+            if (hand1 != 0 && w1.magazine > 0) {
                 // The magazine: an `Ammo` entity of its own whose `Count` is
                 // the rounds left, exactly as the shipped save stores it.
                 EntityInstance mag;
                 mag.className = "Ammo";
                 mag.classIndex = classIndexFor("Ammo");
                 mag.esh.version = 1;
-                mag.esh.PutInt("Count", e.ammo);
-                mag.esh.PutString("Ammo Type", e.weapon.ammoType, 9);
+                mag.esh.PutInt("Count", rounds);
+                mag.esh.PutString("Ammo Type", w1.ammoType, 9);
                 mag.idB = 1;
                 EntitySlot mrow;
                 mrow.idB = 1;
@@ -10017,6 +10080,77 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
         if (hand2 != 0) setRef(&esh, "Hand2", hand2);
         if (armour != 0) setRef(&esh, "Armour", armour);
     }
+    // Who rides what.  Every entity's `Vehicle` reference (Entity+0x193) names
+    // the vehicle it is in, and a vehicle's `driver`, `gunner` and `seat0` ..
+    // `seat6` name its riders, as `Vehicle::Vtable521ALLSomethingWithAllFields`
+    // serializes them.  A reference is the target's slot and its sequence
+    // number.  The vehicle's side (Vehicle+0x163) is its `Player Index`.
+    auto refTo = [&](Esh* owner, const char* prop, int32_t index) {
+        EshProp* p = owner->FindMut(prop);
+        if (p == nullptr) {
+            if (index < 0) return;
+            EshProp np;
+            np.name = prop;
+            np.type = kEshEntityRef;
+            owner->props.push_back(std::move(np));
+            p = &owner->props.back();
+        }
+        p->type = kEshEntityRef;
+        p->payload.assign(4, 0);
+        if (index < 0) return;
+        const LiveEntity& t = m_entities[static_cast<size_t>(index)];
+        if (t.misIndex >= copy.entityFile.entities.size()) return;
+        const EntityInstance& rec = copy.entityFile.entities[t.misIndex];
+        p->payload = {static_cast<uint8_t>(rec.slot & 0xFF), static_cast<uint8_t>((rec.slot >> 8) & 0xFF),
+                      static_cast<uint8_t>(rec.idB & 0xFF), static_cast<uint8_t>((rec.idB >> 8) & 0xFF)};
+    };
+    for (size_t i = 0; i < m_entities.size(); ++i) {
+        const LiveEntity& e = m_entities[i];
+        if (e.misIndex >= copy.entityFile.entities.size()) continue;
+        Esh& esh = copy.entityFile.entities[e.misIndex].esh;
+        if (e.isActor) refTo(&esh, "Vehicle", e.inVehicle);
+        if (!e.isVehicle) continue;
+        refTo(&esh, "driver", e.driver);
+        refTo(&esh, "gunner", e.gunner);
+        for (int s = 0; s < 7; ++s) {
+            const std::string name = "seat" + std::to_string(s);
+            refTo(&esh, name.c_str(),
+                  s < static_cast<int>(e.passengers.size()) ? e.passengers[static_cast<size_t>(s)] : -1);
+        }
+        if (e.playerIndex >= 0) esh.PutInt("Player Index", e.playerIndex);
+    }
+    // The rounds left in a vehicle's gun go where a hand weapon's do: the
+    // `Count` of the ammunition its turret's `Ammo` slot refers to, appended
+    // as a record of its own when the map gave it none (mission 19's turret).
+    for (const LiveEntity& v : m_entities) {
+        if (!v.isVehicle || v.turretEntity < 0) continue;
+        const LiveEntity& t = m_entities[static_cast<size_t>(v.turretEntity)];
+        if (t.misIndex >= copy.entityFile.entities.size()) continue;
+        const int32_t rounds =
+            v.gunner >= 0 ? m_entities[static_cast<size_t>(v.gunner)].ammo : v.turretAmmo;
+        const EntityInstance* am = ResolveRef(m_world.entityFile.entities[t.misIndex].esh, "Ammo");
+        if (am != nullptr) {
+            const size_t r = static_cast<size_t>(am - m_world.entityFile.entities.data());
+            copy.entityFile.entities[r].esh.SetInt("Count", rounds);
+            continue;
+        }
+        EntityInstance mag;
+        mag.className = "Ammo";
+        mag.classIndex = classIndexFor("Ammo");
+        mag.esh.version = 1;
+        mag.esh.PutInt("Count", rounds);
+        mag.esh.PutString("Ammo Type", v.vehicleWeapon.ammoType, 9);
+        mag.idB = 1;
+        EntitySlot mrow;
+        mrow.idB = 1;
+        mrow.classIndex = static_cast<uint16_t>(mag.classIndex);
+        copy.entityFile.slots.push_back(mrow);
+        mag.slot = static_cast<int32_t>(copy.entityFile.slots.size());
+        const int32_t magSlot = mag.slot;
+        copy.entityFile.entities.push_back(std::move(mag));
+        setRef(&copy.entityFile.entities[t.misIndex].esh, "Ammo", magSlot);
+    }
+
     copy.entityFile.slotCount = static_cast<uint16_t>(copy.entityFile.slots.size() + 1);
     copy.entityFile.liveCount = static_cast<uint16_t>(copy.entityFile.entities.size());
 
