@@ -32,7 +32,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - Squad members get in and out of vehicles as in the original. Ctrl-click a vehicle and the selection walks up and gets in; Ctrl-click the ground and the selected riders get out there. The best pilot drives, the next one in takes the gun if the vehicle has one, and the rest take the seats. A vehicle someone hostile holds, a moving one, a wrecked one and a full one refuse you with the game's own messages. A rider is off the map until it gets out: nobody sees it or shoots at it. Clicking your vehicle selects its driver, and pointing at it lists who is aboard.
 - Vehicles drive as in the original. With the driver selected, click the ground and the vehicle heads there; Shift-click runs it at its Max Run Speed. A point more than 120° off the nose is reached in reverse, and never at a run. It accelerates at its own rate, turns at most its Turning Rate each step, and stops once within 3 m. It climbs a kerb one unit high, and stops dead against anything taller, a closed door, another vehicle or a large creature, such as a robot or a brahmin. It drives through people of normal size.
 - In turn-based play a vehicle takes a turn of its own, last in the round, in squad mode too. The driver gives the order on their own turn, and the vehicle drives on its turn, until it arrives or for at most 7 seconds. A driver can hold 3 AP fewer than their maximum, the cost of driving.
-- A vehicle's weapon can be fired only through the scripted `--vehicle` option.
+- A vehicle's gun is fired by its gunner. While seated, the gunner holds the gun in hand instead of their own weapon, and fires it like any other: select the gunner and click a target. The gun keeps its own rounds, and its turret rides on the vehicle and turns to what it fires at.
 
 ### Combat
 
@@ -255,7 +255,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Options and credits on the front end | The title menu's entries only print a message. |
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
 | Overwatch and combat experience | Ending a member's turn doesn't put them on overwatch. When a fight ends, the original grants each player's squad experience (`ActionPlayerAddExperience_GrantXPToSquadAndLog`, from `World::EndCombatAndGrantSquadXP@00506fe0`); the port grants none. Kills don't earn experience either, because no dump or shipped file gives the table. |
-| Vehicle controls | The interface has no way to fire a vehicle's weapon; it's reachable only through `--vehicle`. |
+| Vehicle controls | The driver's hand doesn't show the steering wheel, and a rider's INV doesn't open the vehicle's own inventory. A turret faces its target at once rather than turning at its own rate (`VehicleWeapon::TurretMaybeRelated@005d5b60`). |
 | Vehicle damage | Vehicles can't be repaired, and hitting a wall or running someone over does no damage (`Vehicle::ApplySkillToTargetEntity@0058b4c0`, `Vehicle::ApplyVehicleCollisionDamageToEntity@00580830`, `Vehicle::ApplyVehicleSpeedCrashDamage@00588ab0`). A wreck's `...Overlay` sequence, drawn over the explosion, isn't drawn, and a targeted shot can't single out the driver. |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
