@@ -932,6 +932,32 @@ void Scene::ResolveEntities() {
             }
             e.destReached = true;
             e.heading = HeadingOf(e);
+            // "Vehicle Attributes" is an `<attribs>` sheet like an actor's --
+            // armour class, thresholds, resistances and the hit points, which
+            // it stores as the bonus over a SPECIAL it doesn't have -- and
+            // "Current Attributes" carries the live hit points.  The Hummer
+            // has 200, AC 20; the APC and the Nuke carrier 350, AC 30.
+            {
+                std::string aerr;
+                Esh block;
+                if (const Esh* src = vpick("Vehicle Attributes")) {
+                    if (src->GetNested("Vehicle Attributes", &block, &aerr)) {
+                        ReadAttributes(block, &e.attr, false);
+                    }
+                }
+                e.maxHp = e.attr.maxHitPoints + e.attr.maxHitPointsBonus;
+                e.hp = e.maxHp;
+                if (const Esh* src = vpick("Current Attributes")) {
+                    Esh cur;
+                    int32_t hp = 0;
+                    if (src->GetNested("Current Attributes", &cur, &aerr) &&
+                        cur.GetInt("hitPoints", &hp)) {
+                        e.hp = hp;
+                    }
+                }
+                if (e.maxHp < e.hp) e.maxHp = e.hp;
+                if (e.hp <= 0) e.dead = true;
+            }
         }
         // A turret can also be a map entity of its own -- mission19 places
         // `vehicletankturret.ent` beside its damaged tank rather than nesting
@@ -2239,7 +2265,10 @@ bool Scene::ActorBoxFree(const LiveEntity& e, int32_t wx, int32_t wz, bool ignor
     if (ignoreActors) return true;
     const int32_t x1 = x0 + bw, z1 = z0 + bd;
     for (const LiveEntity& o : m_entities) {
-        if (&o == &e || (!o.isActor && !o.isVehicle) || o.dead || o.Aboard()) continue;
+        // A corpse is walked over; a wreck is still in the way.
+        if (&o == &e || (!o.isActor && !o.isVehicle) || (o.dead && !o.isVehicle) || o.Aboard()) {
+            continue;
+        }
         const int32_t ow = std::max(1, o.bbox[0]), od = std::max(1, o.bbox[2]);
         const int32_t ox0 = o.world[0] - ow / 2, oz0 = o.world[2] - od / 2;
         if (x0 < ox0 + ow && ox0 < x1 && z0 < oz0 + od && oz0 < z1) return false;
@@ -3695,7 +3724,7 @@ bool Scene::ComputeHitChance(int32_t attackerIdx, int32_t targetIdx, HitTerms* o
         out->reason = "Cannot perform that action.";
         return false;
     }
-    if (!t.isCombatant || t.dead || t.Aboard()) {
+    if (!IsLegalTarget(t)) {
         out->reason = "target is not a legal target";
         return false;
     }
@@ -4181,7 +4210,7 @@ void Scene::ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t sh
             const int32_t idx = static_cast<int32_t>(i);
             if (idx == self || idx == e.attackTarget) continue;
             const LiveEntity& c = m_entities[i];
-            if (!c.isCombatant || c.dead) continue;
+            if (!IsLegalTarget(c)) continue;
             float cx = c.wpos[0] - ax, cz = c.wpos[2] - az;
             const float cl = std::sqrt(cx * cx + cz * cz);
             if (cl < 1e-5f || cl > mode.maxRange) continue;
@@ -4395,7 +4424,7 @@ int32_t Scene::ApplyBlast(LiveEntity& e, const float impact[3]) {
     std::vector<Victim> victims;
     for (size_t i = 0; i < m_entities.size(); ++i) {
         const LiveEntity& c = m_entities[i];
-        if (!c.isCombatant || c.dead || c.Aboard()) continue;
+        if (!IsLegalTarget(c)) continue;
         const float dx = c.wpos[0] - impact[0], dy = c.wpos[1] - impact[1],
                     dz = c.wpos[2] - impact[2];
         const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -4570,8 +4599,10 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     if (blast && target.attr.hitTheDeck > 0) total /= 2;
 
     const int32_t hpBefore = target.hp;
+    const bool wasDisabled = target.isVehicle && VehicleDisabled(target);
     // `Actor::ApplyDamage @0054c910`: a plain subtraction; the armour was
-    // already taken off above.
+    // already taken off above.  A vehicle's is the same subtraction, in
+    // `Vehicle::ApplyAttackResultToEntity @00588d90`.
     target.hp -= total;
 
     // MILESTONE 13: the impact, named for what it hit and what hit it --
@@ -4580,9 +4611,11 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     // A blast's victims are quiet: its `Impact Sound FX` is the explosion's
     // own sound, which `ResolveBlast` plays once where it goes off.
     if (!blast) {
+        // A vehicle rings as metal.
         PlaySoundStem(target,
-                      snd::ImpactStem(target.armour.valid ? target.armour.itemType
-                                                          : std::string(),
+                      snd::ImpactStem(target.isVehicle ? std::string("Metal")
+                                      : target.armour.valid ? target.armour.itemType
+                                                            : std::string(),
                                       mode.soundFx, attacker.weapon.primaryDamage,
                                       attacker.weapon.IsMelee(),
                                       attacker.weapon.IsUnarmed(), hits > 1),
@@ -4594,6 +4627,18 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
          attacker.label.c_str(), target.label.c_str(), attacker.weapon.displayName.c_str(),
          modeName, hits, total, armourDT, armourDR, DamageTypeName(dt), hpBefore,
          target.hp < 0 ? 0 : target.hp, critFlags != 0 ? "  CRITICAL" : "");
+
+    if (target.isVehicle) {
+        // No blood, flinch or knockdown: the vehicle only loses hit points,
+        // and a wreck counts as the attacker's kill.
+        const bool wasLegal = hpBefore > 0;
+        VehicleDamaged(target, wasDisabled, attacker.weapon.primaryDamage);
+        if (wasLegal && target.dead) {
+            ++attacker.kills;
+            m_script.CountPlayerKill(attacker.playerIndex, target.playerIndex);
+        }
+        return;
+    }
 
     // `CombatFX::CombatFXBloodSprayRelated @005953b0` is gated on damage > 2.
     if (total > 2) SpawnBlood(target, total);
@@ -5016,7 +5061,7 @@ bool Scene::FightIsOver() const {
             const int32_t t = m_ai[static_cast<size_t>(e.ai)].currentTarget;
             if (t < 0 || static_cast<size_t>(t) >= m_entities.size()) continue;
             const LiveEntity& target = m_entities[static_cast<size_t>(t)];
-            if (target.isCombatant && !target.dead) return false;
+            if (IsLegalTarget(target)) return false;
         }
     }
     return true;
@@ -5359,7 +5404,7 @@ float Scene::AiTargetScore(int32_t self, int32_t target) const {
     if (self < 0 || target < 0) return 0.0f;
     const LiveEntity& a = m_entities[static_cast<size_t>(self)];
     const LiveEntity& b = m_entities[static_cast<size_t>(target)];
-    if (b.dead || !b.isCombatant) return 0.0f;
+    if (!IsLegalTarget(b)) return 0.0f;
     int32_t rel = 0;
     if (a.playerIndex >= 0 && b.playerIndex >= 0 && m_script.Loaded()) {
         rel = m_script.Relation(a.playerIndex, b.playerIndex);
@@ -5686,7 +5731,9 @@ void Scene::AiPerceive(BaseAiState& s) {
     for (size_t i = 0; i < m_entities.size(); ++i) {
         if (static_cast<int32_t>(i) == s.entity) continue;
         const LiveEntity& other = m_entities[i];
-        if (!other.isCombatant) continue;
+        // A vehicle with hit points left is a target like an actor
+        // (`Vehicle::IsLegalTarget`); a wreck is just scenery.
+        if (!other.isCombatant && !(other.isVehicle && IsLegalTarget(other))) continue;
         if (other.dead) {
             // seeCorpse: only the natures that weight MiscEatCorpse or
             // MiscInvestigate react, which the desire product takes care of.
@@ -6257,7 +6304,7 @@ bool Scene::SentryThink(LiveEntity& e) {
     float bestDist = 1e9f;
     for (size_t i = 0; i < m_entities.size(); ++i) {
         const LiveEntity& t = m_entities[i];
-        if (!t.isCombatant || t.dead) continue;
+        if (!IsLegalTarget(t)) continue;
         if (!Hostile(e, t)) continue;
         // Scout mode fires only at whoever has shot at this unit.
         if (e.sentry == kSentryScout && e.lastAttacker != static_cast<int32_t>(i)) continue;
@@ -6520,6 +6567,99 @@ bool IEq(const std::string& a, const char* b);   // defined below
 // what the executor does, with `pendingTalk` / `pendingSkill` as the
 // walk-then-do retry that `StepPendingUse` already models for `use`.
 // ===========================================================================
+
+// `Vehicle::IsLegalTarget @00588c30`: hit points left and not in its "Death"
+// sequence.  For an actor it is alive and on the map.
+bool Scene::IsLegalTarget(const LiveEntity& t) const {
+    if (t.isVehicle) return !t.dead && t.hp > 0;
+    return t.isCombatant && !t.dead && !t.Aboard();
+}
+
+// `Vehicle::IsVehicleDisabled @00588d00`: wrecked, or under a fifth of its
+// hit points (`_DAT_0080c188` = 0.2).  A disabled vehicle can't move
+// (`Vehicle::Move` and `SetDestination` return at once) and shows "Broken".
+bool Scene::VehicleDisabled(const LiveEntity& v) const {
+    if (!IsLegalTarget(v)) return true;
+    return static_cast<double>(v.hp) < static_cast<double>(v.maxHp) * 0.2;
+}
+
+// `Vehicle::ApplyAttackResultToEntity @00588d90`, after the damage the
+// attacker worked out has come off: crossing into the disabled band stops the
+// engine and shows "Broken"; reaching zero is the wreck.
+void Scene::VehicleDamaged(LiveEntity& v, bool wasDisabled, const std::string& damageType) {
+    if (v.hp <= 0) {
+        VehicleWrecked(v, damageType);
+        return;
+    }
+    if (!wasDisabled && VehicleDisabled(v)) {
+        v.destReached = true;
+        v.vqueue.clear();
+        v.vel[0] = v.vel[1] = v.vel[2] = 0.0f;
+        v.action = "Broken";
+        SetAnimationType(v, "Broken");
+        Logf("%s is disabled", v.ShownName().c_str());
+    }
+}
+
+// The exit point `Vehicle::EjectAllOccupantsAndPark` hands
+// `Vehicle::SetExitPoint @005884d0`: along the heading, behind the vehicle (in
+// front of it when it is reversing), (box width + box length) * 1/4 * 1/4 m
+// from its centre (`DAT_008bc84c` = 1/4) -- 2.6 m for the Hummer, just clear
+// of it.  `side` 0 is that point, 1 the opposite end; 2 and 3, the two
+// flanks, are this port's fallback when both ends are blocked.
+void Scene::VehicleExitPoint(const LiveEntity& v, int side, int32_t* wx, int32_t* wz) const {
+    const float reach = static_cast<float>(v.bbox[0] + v.bbox[2]) * 0.25f * 0.25f;
+    float fx = std::sin(v.heading), fz = std::cos(v.heading);
+    if (!v.inReverse) {
+        fx = -fx;
+        fz = -fz;
+    }
+    float dx = fx, dz = fz;
+    if (side == 1) { dx = -fx; dz = -fz; }
+    else if (side == 2) { dx = fz; dz = -fx; }
+    else if (side == 3) { dx = -fz; dz = fx; }
+    *wx = static_cast<int32_t>(std::lround((v.wpos[0] + dx * reach) * kEntityWorldScale));
+    *wz = static_cast<int32_t>(std::lround((v.wpos[2] + dz * reach) * kEntityWorldScale));
+}
+
+bool Scene::VehicleEject(int32_t rider) {
+    const LiveEntity& a = m_entities[static_cast<size_t>(rider)];
+    if (!a.Aboard()) return false;
+    int32_t ex = 0, ez = 0;
+    VehicleExitPoint(m_entities[static_cast<size_t>(a.inVehicle)], 0, &ex, &ez);
+    std::string why;
+    return VehicleDismount(rider, ex, ez, &why);
+}
+
+void Scene::VehicleWrecked(LiveEntity& v, const std::string& damageType) {
+    v.hp = 0;
+    v.dead = true;
+    v.destReached = true;
+    v.vqueue.clear();
+    v.vel[0] = v.vel[1] = v.vel[2] = 0.0f;
+    // `Vehicle::GetDestructionEffectStringForDamageType @00589870`: an
+    // electrical kill is "Electrify", any other "Explode", on the "Death"
+    // action.  The matching "...Overlay" sequence, which the original draws on
+    // top, isn't drawn.
+    const bool electric = DamageTypeFromName(damageType) == kDmgElectrical;
+    v.action = "Death";
+    if (!SetAnimationType(v, electric ? "DeathElectrify" : "DeathExplode")) {
+        SetAnimationType(v, "Death");
+    }
+    // `Vehicle::EjectAllOccupantsAndPark @0058d2a0`: driver, gunner, then each
+    // seat, each put down on the nearest free spot to the vehicle's exit
+    // point.  Nobody is hurt by it.
+    const int32_t self = static_cast<int32_t>(&v - m_entities.data());
+    for (int32_t o : VehicleOccupants(self)) {
+        if (!VehicleEject(o)) {
+            // No free spot: `Could not remove ...`, and the rider stays put.
+            Logf("%s could not get out of %s", m_entities[static_cast<size_t>(o)].ShownName().c_str(),
+                 v.ShownName().c_str());
+        }
+    }
+    RefreshDynamicBlockers();
+    Logf("%s is destroyed", v.ShownName().c_str());
+}
 
 bool Scene::IsHostile(int32_t a, int32_t b) const {
     if (a < 0 || b < 0 || static_cast<size_t>(a) >= m_entities.size() ||
@@ -7391,9 +7531,10 @@ bool Scene::VehicleMount(int32_t actor, int32_t vehicle, std::string* whyNot) {
     }
     if (!a.isActor || a.dead) return fail("Cannot perform that action.");
     if (a.inVehicle == vehicle) {
-        // The dismount arm, with no exit point set: the nearest free spot to
-        // the user, which is where the vehicle is.
-        return VehicleDismount(actor, v.world[0], v.world[2], whyNot);
+        // The dismount arm, with no exit point set by an order: the
+        // vehicle's own.
+        if (VehicleEject(actor)) return true;
+        return fail("Cannot perform that action.");
     }
     if (!v.destReached) return fail("You cannot board a moving vehicle.");   // log_vehicleMoving
     if (v.dead) return fail("That item is broken.");                         // log_brokenItem
@@ -7419,7 +7560,7 @@ bool Scene::VehicleMount(int32_t actor, int32_t vehicle, std::string* whyNot) {
         v.driver = actor;
         seated = -1;
         // Not disabled: "Idle", the engine running.
-        SetAnimationType(v, "Idle");
+        if (!VehicleDisabled(v)) SetAnimationType(v, "Idle");
     } else if (PilotSkill(a) > PilotSkill(m_entities[static_cast<size_t>(v.driver)])) {
         seated = v.driver;
         v.driver = actor;
@@ -7451,11 +7592,17 @@ bool Scene::VehicleDismount(int32_t actor, int32_t exitX, int32_t exitZ, std::st
     // `Entity_FindNearestFreeGroundTileAndReposition`; no free spot is
     // `use_code |= 0x20`, and the rider stays aboard.  The rider is still off
     // the map while it is searched for, so it doesn't block itself, and the
-    // vehicle does (see ActorBoxFree).
+    // vehicle does (see ActorBoxFree).  The port's search is bounded (see
+    // kFreeTileRings), so a point inside the vehicle's own box can't reach
+    // past it; the vehicle's exit points are tried next.
     int32_t fx = 0, fz = 0;
-    if (!FindNearestFreeGroundTile(a, exitX, exitZ, &fx, &fz)) {
-        return fail("Cannot perform that action.");
+    bool found = FindNearestFreeGroundTile(a, exitX, exitZ, &fx, &fz);
+    for (int side = 0; side < 4 && !found; ++side) {
+        int32_t ex = 0, ez = 0;
+        VehicleExitPoint(v, side, &ex, &ez);
+        found = FindNearestFreeGroundTile(a, ex, ez, &fx, &fz);
     }
+    if (!found) return fail("Cannot perform that action.");
     if (v.driver == actor) {
         // `RemovePilotAndEquipEjectedItem`, then, while anyone is left,
         // `Vehicle_RemoveEntityFromAnySlot` pulls out the best pilot among
@@ -7483,8 +7630,8 @@ bool Scene::VehicleDismount(int32_t actor, int32_t exitX, int32_t exitZ, std::st
         v.passengers.erase(std::remove(v.passengers.begin(), v.passengers.end(), actor),
                            v.passengers.end());
     }
-    // Nobody at the wheel and standing still: "Parked".
-    if (v.driver < 0 && v.destReached && !v.dead) SetAnimationType(v, "Parked");
+    // Nobody at the wheel, standing still and not disabled: "Parked".
+    if (v.driver < 0 && v.destReached && !VehicleDisabled(v)) SetAnimationType(v, "Parked");
     a.inVehicle = -1;
     PlaceEntity(actor, fx, fz);
     // The rider faces the vehicle it left.
@@ -7588,7 +7735,7 @@ bool Scene::VehicleBoxBlocked(const LiveEntity& v, float x, float z, float headi
     // The solid entities, by their own footprints.
     const float reach = std::max(halfW, halfL);
     for (const LiveEntity& o : m_entities) {
-        if (&o == &v || o.dead || o.hidden || o.Aboard()) continue;
+        if (&o == &v || (o.dead && !o.isVehicle) || o.hidden || o.Aboard()) continue;
         bool solid = false;
         if (o.isVehicle) solid = true;
         else if (o.isActor) solid = IsLargeCreature(o.raceType);
@@ -7622,7 +7769,7 @@ bool Scene::VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, bool r
     // `Vehicle::SetDestination @005800b0` does nothing for a disabled
     // vehicle, or when the driver is missing, unconscious or no longer a
     // legal target.
-    if (v.dead) return fail("That item is broken.");
+    if (VehicleDisabled(v)) return fail("That item is broken.");
     if (v.driver < 0) return fail("no driver");
     const LiveEntity& d = m_entities[static_cast<size_t>(v.driver)];
     if (d.dead || d.knockedDown) return fail("Can not do that.");
@@ -7690,7 +7837,8 @@ void Scene::VehicleStop(LiveEntity& v) {
 // port has no vertical physics: a vehicle sits on the navigation surface, so
 // the gravity and the bounce `Move` applies off the ground are left out.
 bool Scene::VehicleStep(LiveEntity& v) {
-    if (v.dead) return false;
+    // `Vehicle::Move` returns at once for a disabled vehicle.
+    if (VehicleDisabled(v)) return false;
     const int32_t self = static_cast<int32_t>(&v - m_entities.data());
     if (v.driver < 0) v.destReached = true;
     const bool driverOk = v.driver >= 0 && !m_entities[static_cast<size_t>(v.driver)].knockedDown;

@@ -874,6 +874,11 @@ public:
     // times the square of the actor's injuries, or 0 when unconscious or dead.
     // The port has no injuries, so it is the skill.
     int32_t PilotSkill(const LiveEntity& a) const;
+    // Something that can be shot at: a live actor on the map, or a vehicle
+    // with hit points left (`Vehicle::IsLegalTarget @00588c30`).
+    bool IsLegalTarget(const LiveEntity& t) const;
+    // `Vehicle::IsVehicleDisabled @00588d00`.
+    bool VehicleDisabled(const LiveEntity& v) const;
     // `Vehicle::SetDestination @005800b0`: the driver's move order (case 0 of
     // `Actor::ActOnControllerCommand`, `Actor_HandleGoToCommandOrQueueAttack
     // @00546100`) hands the point to the vehicle, with the run bit.
@@ -1188,6 +1193,11 @@ private:
     bool DoorwayOccupied(const LiveEntity& door) const;
     int32_t DoorInStep(const LiveEntity& e, int32_t wx, int32_t wz) const;
     bool VehicleStep(LiveEntity& e);
+    void VehicleDamaged(LiveEntity& v, bool wasDisabled, const std::string& damageType);
+    void VehicleWrecked(LiveEntity& v, const std::string& damageType);
+    void VehicleExitPoint(const LiveEntity& v, int side, int32_t* wx, int32_t* wz) const;
+    // Out of the vehicle at its own exit point, as an ejection does.
+    bool VehicleEject(int32_t rider);
     void VehicleStop(LiveEntity& v);
     // `hit` gets the solid entity it ran into, or -1 for the map itself.
     bool VehicleBoxBlocked(const LiveEntity& v, float x, float z, float heading,
