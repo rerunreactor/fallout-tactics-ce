@@ -1558,14 +1558,17 @@ void Scene::Update(int64_t deltaMs) {
                 float rate = static_cast<float>(e.maxAp);
                 if (rate > 9.0f) rate = 10.0f;
                 if (rate < 1.0f) rate = 1.0f;
-                if (e.ap < static_cast<float>(e.maxAp)) {
-                    e.ap = std::min(e.ap + rate * dt, static_cast<float>(e.maxAp));
+                const float cap = ApCap(e);
+                if (e.ap > cap) e.ap = cap;
+                if (e.ap < cap) {
+                    e.ap = std::min(e.ap + rate * dt, cap);
                 }
             }
         }
         // MILESTONE 11.  The AI think: one BaseAI::DoEngineThink per AI
         // actor whose deadline has passed, then the player-side sentries.
         AiTick();
+        VehicleTurnThink();
         SkipTurnIfNobodyCanAct();
         // MILESTONE 17.  The queued activate: an actor that clicked something
         // out of reach is walking to it and uses it on arrival.
@@ -4930,8 +4933,17 @@ void Scene::RebuildTurnQueue() {
     int32_t squadEntry = -1;
     for (size_t i = 0; i < m_entities.size(); ++i) {
         const LiveEntity& e = m_entities[i];
-        if (!e.isCombatant || e.dead) continue;
         const int32_t idx = static_cast<int32_t>(i);
+        // A vehicle is a unit of its side with an entry of its own, in squad
+        // mode too (`AdvanceCombatTurnPhase` leaves it out of the squad's
+        // shared one).  Its key, (AP / maxAP) * Perception, is 0, so it goes
+        // last.  Only a vehicle with a driver is queued here: an empty one's
+        // turn would end the moment it began.
+        if (e.isVehicle) {
+            if (IsLegalTarget(e) && e.driver >= 0) entries.push_back({idx});
+            continue;
+        }
+        if (!e.isCombatant || e.dead) continue;
         if (m_combatMode == 2 && IsPlayerOwned(idx)) {
             if (squadEntry < 0) {
                 squadEntry = static_cast<int32_t>(entries.size());
@@ -5006,8 +5018,44 @@ bool Scene::PlayersTurn() const {
 void Scene::BeginTurnFor(int32_t entry) {
     if (entry < 0 || static_cast<size_t>(entry) >= m_turnMembers.size()) return;
     for (int32_t m : m_turnMembers[static_cast<size_t>(entry)]) {
-        m_entities[static_cast<size_t>(m)].aiNextTick = m_ticks;
+        LiveEntity& e = m_entities[static_cast<size_t>(m)];
+        e.aiNextTick = m_ticks;
+        // `StartCombatTurnForEntityList @00509bd0` calls the vehicle's slot
+        // 0x810 (`Vehicle::ResetBonusAC @0058f1b0` in the kit): its turn
+        // ends `DAT_00803024` = 7 s of world time from now at the latest.
+        if (e.isVehicle) {
+            e.turnEndMs = m_ticks * kTickMs + 7000;
+            Logf("%s's turn", e.ShownName().c_str());
+        }
     }
+}
+
+// The turn-based half of `Vehicle::DoEngineThink @005865e0`: on its own turn
+// a vehicle ends the turn (`AdvanceCombatTurnWithOverwatch @005072c0`) once
+// it has arrived -- or was never told to go anywhere -- or its 7 s are up.
+// The original asks at each think, every 0.25 s; this asks every tick.
+void Scene::VehicleTurnThink() {
+    if (m_combatMode == 0 || m_turnAt >= m_turnMembers.size()) return;
+    for (int32_t m : m_turnMembers[m_turnAt]) {
+        LiveEntity& v = m_entities[static_cast<size_t>(m)];
+        if (!v.isVehicle || !IsTurnActiveFor(m)) continue;
+        if (v.destReached || m_ticks * kTickMs >= v.turnEndMs) {
+            Logf("%s ends its turn", v.ShownName().c_str());
+            EndTurnFor(m);
+            return;
+        }
+    }
+}
+
+// `Actor::AdjustAP @0056fcf0` and `Actor::AdjustAP2 @0056ff80`: a driver's
+// AP never go above its maximum less `Tables::ActionTypes["driver"]` (3).
+float Scene::ApCap(const LiveEntity& e) const {
+    float cap = static_cast<float>(e.maxAp);
+    if (e.Aboard() && m_entities[static_cast<size_t>(e.inVehicle)].driver ==
+                          static_cast<int32_t>(&e - m_entities.data())) {
+        cap -= static_cast<float>(ActionTypeCost("driver"));
+    }
+    return std::max(0.0f, cap);
 }
 
 // `UpdateTurnAdvanceBlockedByMovingActorFlag @004fc4a0` runs
@@ -5032,7 +5080,7 @@ void Scene::SkipTurnIfNobodyCanAct() {
     }
     for (int32_t m : ms) {
         const LiveEntity& e = m_entities[static_cast<size_t>(m)];
-        if (e.isCombatant && !e.dead && IsTurnActiveFor(m)) return;
+        if ((e.isCombatant || e.isVehicle) && !e.dead && IsTurnActiveFor(m)) return;
     }
     EndTurn();
 }
@@ -5103,7 +5151,7 @@ void Scene::EndTurn() {
     for (const std::vector<int32_t>& ms : m_turnMembers) {
         for (int32_t i : ms) {
             LiveEntity& e = m_entities[static_cast<size_t>(i)];
-            if (!e.dead) e.ap = static_cast<float>(e.maxAp);
+            if (!e.dead && !e.isVehicle) e.ap = ApCap(e);
         }
     }
     m_turnAt = m_turnMembers.size();   // nobody is active while it re-sorts
@@ -7773,8 +7821,10 @@ bool Scene::VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, bool r
     if (v.driver < 0) return fail("no driver");
     const LiveEntity& d = m_entities[static_cast<size_t>(v.driver)];
     if (d.dead || d.knockedDown) return fail("Can not do that.");
-    // Not ported: a vehicle's turn of its own in turn-based play.
-    if (m_combatMode != 0) return fail("Can not do that.");
+    // In turn-based play the order is the driver's, so it's given on the
+    // driver's turn (`IsEntityUsableThisTurn`); the vehicle carries it out on
+    // its own.
+    if (m_combatMode != 0 && !IsTurnActiveFor(v.driver)) return fail("not this entity's turn");
     // Without the append bit the list is cleared first.  Either way the
     // point goes on the end and the vehicle heads for the list's head.
     if (append && !v.destReached) {
@@ -7840,6 +7890,9 @@ bool Scene::VehicleStep(LiveEntity& v) {
     // `Vehicle::Move` returns at once for a disabled vehicle.
     if (VehicleDisabled(v)) return false;
     const int32_t self = static_cast<int32_t>(&v - m_entities.data());
+    // In turn-based play it moves only on its own turn (`Vtable511`, which is
+    // `IsHavingTurn` there).
+    if (m_combatMode != 0 && !IsTurnActiveFor(self)) return false;
     if (v.driver < 0) v.destReached = true;
     const bool driverOk = v.driver >= 0 && !m_entities[static_cast<size_t>(v.driver)].knockedDown;
     const bool rolling = v.vel[0] != 0.0f || v.vel[2] != 0.0f;

@@ -452,6 +452,8 @@ struct LiveEntity {
     // "Width", "Length" and "Height", metres: the box
     // `Vehicle::GetVehicleBoundingBox @005818a0` collides with.
     float vWidth = 0.0f, vLength = 0.0f, vHeight = 0.0f;
+    // Vehicle+0x5d5: when its turn in turn-based play runs out, in world ms.
+    int64_t turnEndMs = 0;
     int32_t inVehicle = -1;           // the vehicle this actor is riding, or -1
     // A rider is off the map: `Vehicle::MaybeUseEntity` takes it out of the
     // world grid (`Entity::RemoveEntityFromGridAndClearBounds`), so it isn't
@@ -1194,6 +1196,9 @@ private:
     int32_t DoorInStep(const LiveEntity& e, int32_t wx, int32_t wz) const;
     bool VehicleStep(LiveEntity& e);
     void VehicleDamaged(LiveEntity& v, bool wasDisabled, const std::string& damageType);
+    void VehicleTurnThink();
+    // The most AP the actor can hold: its maximum, less the driving cost.
+    float ApCap(const LiveEntity& e) const;
     void VehicleWrecked(LiveEntity& v, const std::string& damageType);
     void VehicleExitPoint(const LiveEntity& v, int side, int32_t* wx, int32_t* wz) const;
     // Out of the vehicle at its own exit point, as an ejection does.
