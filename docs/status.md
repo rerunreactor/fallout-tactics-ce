@@ -29,7 +29,8 @@ It was checked against the code. In the source, every approximation is labelled 
 - Animation is driven by the sprites, including frame events (footsteps, sounds, the moment a shot lands) and idle behaviour.
 - Movement uses an A* search over a one-unit grid, with the neighbour rule from the original, speeds taken from the sprites, facing and stances. A computer-controlled walker opens a shut door by walking into it and stops in front of it, as in the original. A squad member stops at a shut door, and opens it when the player uses it.
 - Doors lock. A locked door opens with its key, a switch that shares its tag, a script, or the Lockpick skill when its Chance to Unlock isn't 0. A laser door, such as a force barrier, answers only a switch or a script.
-- Vehicles can be mounted, driven and fired in a simplified form, but so far only through the scripted `--vehicle` option.
+- Squad members get in and out of vehicles as in the original. Ctrl-click a vehicle and the selection walks up and gets in; Ctrl-click the ground and the selected riders get out there. The best pilot drives, the next one in takes the gun if the vehicle has one, and the rest take the seats. A vehicle someone hostile holds, a moving one, a wrecked one and a full one refuse you with the game's own messages. A rider is off the map until it gets out: nobody sees it or shoots at it. Clicking your vehicle selects its driver, and pointing at it lists who is aboard.
+- Vehicles can be driven and fired in a simplified form, but so far only through the scripted `--vehicle` option.
 
 ### Combat
 
@@ -229,6 +230,7 @@ Our writer differs from the original's in these ways:
 - **Mission script state isn't saved or restored.** The script sections are copied from the map. When any save loads, ours or the original's, the mission's script restarts from the map's initial state, so a trigger that had already fired can fire again, such as one that counts what the squad carries.
 - **Object state isn't saved either.** A mission save keeps where each entity stands, and each actor's hit points, action points, hands and armour. Everything else comes back as the map has it:
   - a door's open and locked states, and an Auto Close door's timer;
+  - who rides in a vehicle: riders come back on foot where it stands;
   - the state of a switch, a science console, an alarm (a broken one included), a light or a container;
   - what was taken from containers and corpses, and items picked up from the ground;
   - the mission's player kills and reputation, which live in the script state.
@@ -249,7 +251,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Options and credits on the front end | The title menu's entries only print a message. |
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
 | Overwatch and combat experience | Ending a member's turn doesn't put them on overwatch. When a fight ends, the original grants each player's squad experience (`ActionPlayerAddExperience_GrantXPToSquadAndLog`, from `World::EndCombatAndGrantSquadXP@00506fe0`); the port grants none. Kills don't earn experience either, because no dump or shipped file gives the table. |
-| Vehicle controls | The interface has no way to board or drive a vehicle. Vehicles are reachable only through `--vehicle`. A vehicle takes no turn in turn-based play: it isn't a combatant here. The original gives each vehicle a turn of its own, even in squad mode, where `AdvanceCombatTurnPhase@00506b30` leaves vehicles out of the squad's shared turn (`SetOverwatchForReadyPlayerUnits@00509480`). |
+| Vehicle controls | The interface has no way to drive a vehicle or fire its weapon; both are reachable only through `--vehicle`. A vehicle takes no turn in turn-based play: it isn't a combatant here. The original gives each vehicle a turn of its own, even in squad mode, where `AdvanceCombatTurnPhase@00506b30` leaves vehicles out of the squad's shared turn (`SetOverwatchForReadyPlayerUnits@00509480`). |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |

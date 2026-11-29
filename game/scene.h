@@ -441,6 +441,10 @@ struct LiveEntity {
     bool inReverse = false;           // Vehicle.ct_.inreverse
     float vdest[3] = {0, 0, 0};       // Vehicle.ct_.destx/desty/destz
     int32_t inVehicle = -1;           // the vehicle this actor is riding, or -1
+    // A rider is off the map: `Vehicle::MaybeUseEntity` takes it out of the
+    // world grid (`Entity::RemoveEntityFromGridAndClearBounds`), so it isn't
+    // drawn, picked, seen, shot or bumped into until it gets out.
+    bool Aboard() const { return inVehicle >= 0; }
 
     // --- milestone 11 ------------------------------------------------------
     // The index into Scene::m_ai of the BaseAI attached to this actor, or -1.
@@ -760,8 +764,10 @@ public:
     // picks a ground item up, opens or closes a door, throws a switch, sets
     // off an alarm.  Returns false and fills `whyNot` with the `reason.txt`
     // message the original would have shown.  `openedLoot` is set when the
-    // call put a loot window up.
-    bool UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* openedLoot);
+    // call put a loot window up.  `run` is the order's run bit, for the walk
+    // to an object out of reach.
+    bool UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* openedLoot,
+                   bool run = false);
     // The target halves of UseEntity for the usable classes ported:
     // `Switch::MaybeUseEntity @005bbed0`, `Alarm::MaybeUseEntity @005aa560`
     // and `ScienceSwitch::MaybeUseEntity @005b9e30`.  A science console
@@ -826,14 +832,36 @@ public:
     std::string TraceLoot() const;
 
     // --- milestone 12: vehicles -------------------------------------------
-    // `Vehicle::MountPilotAndCreateController @0058ca40` and
-    // `Vehicle::Vehicle_AssignPilotToSeat @0058cde0` put an actor in the
-    // driver's seat or a passenger slot, refusing when
-    // `Vehicle::IsPassengerCapacityReached @00584f60` says the vehicle is full;
-    // `Vehicle::EjectAllOccupantsAndPark @0058d2a0` and
-    // `Vehicle::VehiclePassengerDisembarkAllowed @00587ef0` are the way out.
+    // Getting in is the mount arm of `Vehicle::MaybeUseEntity @00583b30`:
+    // it refuses a user who rides another vehicle (`log_badAction`), a vehicle
+    // another side holds (`log_vehicleEnemy`), one that is moving
+    // (`log_vehicleMoving`), one that is wrecked (`log_brokenItem`) and one
+    // that `Vehicle::IsPassengerCapacityReached @00584f60` says is full
+    // (`log_vehicleFull`).  The better pilot takes the wheel
+    // (`Vehicle::MountPilotAndCreateController @0058ca40`), and whoever that
+    // leaves out takes the gun when the vehicle has one and nobody holds it
+    // (`Vehicle::Vehicle_AssignPilotToSeat @0058cde0`), else a seat
+    // (`Vehicle::AddToVehicleSlotArray @0058d160`).  The vehicle then joins
+    // the boarder's side, and the boarder leaves the map until it gets out.
     bool VehicleMount(int32_t actor, int32_t vehicle, std::string* whyNot);
-    bool VehicleDismount(int32_t actor, std::string* whyNot);
+    // The "disembark" order, case 0x25 of `Actor::ActOnControllerCommand
+    // @005747e0`: `Vehicle::SetExitPoint @005884d0` takes the point the player
+    // Ctrl-clicked, and the dismount arm of `MaybeUseEntity` puts the rider
+    // on the nearest free spot to it
+    // (`Entity::Entity_FindNearestFreeGroundTileAndReposition @00587690`).
+    // A driver who gets out hands the wheel to the best pilot left aboard
+    // (`Vehicle::SelectMostSkilledPilotCandidate @0058c780`).
+    bool VehicleDismount(int32_t actor, int32_t exitX, int32_t exitZ, std::string* whyNot);
+    // `Vehicle::IsPassengerCapacityReached @00584f60`: the driver, the gunner
+    // when "Gunner Enabled" is set, and "Num Passangers" seats.
+    int32_t VehicleCapacity(const LiveEntity& v) const;
+    // Driver first, then the gunner, then the seats: the order the vehicle's
+    // tooltip lists them in.
+    std::vector<int32_t> VehicleOccupants(int32_t vehicle) const;
+    // `Actor::GetAdjustedPilotSkill @00570a10`: the Pilot skill, less ten
+    // times the square of the actor's injuries, or 0 when unconscious or dead.
+    // The port has no injuries, so it is the skill.
+    int32_t PilotSkill(const LiveEntity& a) const;
     // `Vehicle::SetDestination @005800b0`.
     bool VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, std::string* whyNot);
     // `VehicleWeapon::BeginAttackAnEntity @005d64f0` through the gunner.

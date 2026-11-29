@@ -883,6 +883,8 @@ void Scene::ResolveEntities() {
         // `ReadWeapon` reads like any other weapon.
         if (e.className == "Vehicle") {
             e.isVehicle = true;
+            // "vehicleHummer", whose `name_vehicleHummer` is "Hummer".
+            e.displayName = inst.displayName;
             const Esh* pe = proto != nullptr ? &proto->block.esh : nullptr;
             auto vpick = [&](const char* name) -> const Esh* {
                 if (inst.esh.Find(name) != nullptr) return &inst.esh;
@@ -1856,8 +1858,9 @@ void Scene::Render(int64_t camX, int64_t camY, int32_t W, int32_t H, uint8_t* ou
     };
     auto drawEntity = [&](uint32_t i) {
         const LiveEntity& e = m_entities[i];
-        // MILESTONE 17: an item that has been picked up is gone from the world.
-        if (e.hidden) return;
+        // MILESTONE 17: an item that has been picked up is gone from the world,
+        // and so is a vehicle's rider.
+        if (e.hidden || e.Aboard()) return;
         for (int l = 0; l < kLayerCount; ++l) {
             const LiveEntity::Layer& L = e.layers[static_cast<size_t>(l)];
             if (!L.present || L.bmp == nullptr) {
@@ -1979,7 +1982,7 @@ int32_t Scene::Pick(int64_t camX, int64_t camY, int32_t px, int32_t py) const {
     for (size_t k = m_lastEntityOrder.size(); k-- > 0;) {
         const int32_t i = m_lastEntityOrder[k];
         const LiveEntity& e = m_entities[static_cast<size_t>(i)];
-        if (e.hidden) continue;   // MILESTONE 17: picked up, so gone
+        if (e.hidden || e.Aboard()) continue;   // MILESTONE 17: picked up, so gone
         if (sx < e.rect[0] || sx >= e.rect[2] || sy < e.rect[1] || sy >= e.rect[3]) {
             continue;
         }
@@ -2228,7 +2231,7 @@ bool Scene::ActorBoxFree(const LiveEntity& e, int32_t wx, int32_t wz, bool ignor
     if (ignoreActors) return true;
     const int32_t x1 = x0 + bw, z1 = z0 + bd;
     for (const LiveEntity& o : m_entities) {
-        if (&o == &e || !o.isActor || o.dead) continue;
+        if (&o == &e || (!o.isActor && !o.isVehicle) || o.dead || o.Aboard()) continue;
         const int32_t ow = std::max(1, o.bbox[0]), od = std::max(1, o.bbox[2]);
         const int32_t ox0 = o.world[0] - ow / 2, oz0 = o.world[2] - od / 2;
         if (x0 < ox0 + ow && ox0 < x1 && z0 < oz0 + od && oz0 < z1) return false;
@@ -2291,7 +2294,8 @@ void Scene::RefreshDynamicBlockers() {
             }
             continue;
         }
-        if (!e.isActor) {
+        // A vehicle is solid; a rider is off the map.
+        if ((!e.isActor && !e.isVehicle) || e.Aboard()) {
             continue;       // loose items, waypoints, lights: no collision here
         }
         const int32_t x0 = e.world[0] - e.bbox[0] / 2;
@@ -2481,7 +2485,7 @@ bool Scene::OrderMove(int32_t index, int32_t worldX, int32_t worldZ, bool run) {
         return false;
     }
     LiveEntity& e = m_entities[static_cast<size_t>(index)];
-    if (!e.isActor) {
+    if (!e.isActor || e.Aboard()) {
         return false;
     }
     RefreshDynamicBlockers();
@@ -3677,7 +3681,13 @@ bool Scene::ComputeHitChance(int32_t attackerIdx, int32_t targetIdx, HitTerms* o
         out->reason = "attacker cannot act";
         return false;
     }
-    if (!t.isCombatant || t.dead) {
+    // A rider is off the map, so it neither shoots nor is shot -- the gunner
+    // aside, who fires the vehicle's weapon.
+    if (a.Aboard() && m_entities[static_cast<size_t>(a.inVehicle)].gunner != attackerIdx) {
+        out->reason = "Cannot perform that action.";
+        return false;
+    }
+    if (!t.isCombatant || t.dead || t.Aboard()) {
         out->reason = "target is not a legal target";
         return false;
     }
@@ -4377,7 +4387,7 @@ int32_t Scene::ApplyBlast(LiveEntity& e, const float impact[3]) {
     std::vector<Victim> victims;
     for (size_t i = 0; i < m_entities.size(); ++i) {
         const LiveEntity& c = m_entities[i];
-        if (!c.isCombatant || c.dead) continue;
+        if (!c.isCombatant || c.dead || c.Aboard()) continue;
         const float dx = c.wpos[0] - impact[0], dy = c.wpos[1] - impact[1],
                     dz = c.wpos[2] - impact[2];
         const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -5258,6 +5268,8 @@ bool Scene::Detect(int32_t observer, int32_t target, DetectTerms* out,
     const LiveEntity& o = m_entities[static_cast<size_t>(observer)];
     const LiveEntity& s = m_entities[static_cast<size_t>(target)];
     if (o.dead || s.dead) return false;
+    // Nobody sees a rider, and a rider sees nothing.
+    if (o.Aboard() || s.Aboard()) return false;
 
     t.perception = static_cast<float>(o.attr.perception);
     // The Death Sense perk multiplies the observer's perception by
@@ -6374,7 +6386,7 @@ void Scene::AiTick() {
         BaseAiState& s = m_ai[i];
         if (!s.valid || s.entity < 0) continue;
         const LiveEntity& e = m_entities[static_cast<size_t>(s.entity)];
-        if (e.dead) continue;
+        if (e.dead || e.Aboard()) continue;
         // `DoEngineThink`'s turn-based tail sets `NextEngineThink = realtime`
         // for an entity that has not acted, so the queue's current entry is
         // never held up by its own think deadline.
@@ -6385,7 +6397,7 @@ void Scene::AiTick() {
     // The squad has no BaseAI; it has a SentryAI per member instead.
     for (size_t i = 0; i < m_entities.size(); ++i) {
         LiveEntity& e = m_entities[i];
-        if (e.ai >= 0 || !e.isCombatant || e.dead) continue;
+        if (e.ai >= 0 || !e.isCombatant || e.dead || e.Aboard()) continue;
         if (m_spawnPlayer >= 0 && e.playerIndex != m_spawnPlayer) continue;
         if (m_ticks < e.aiNextTick) continue;
         e.aiNextTick = m_ticks + 7;   // one sentry sweep every ~0.5 s
@@ -6591,7 +6603,7 @@ bool Scene::OrderTalk(int32_t actor, int32_t target, std::string* whyNot) {
     if (!TalkTarget(target)) return fail("That target is invalid.");
     LiveEntity& a = m_entities[static_cast<size_t>(actor)];
     LiveEntity& t = m_entities[static_cast<size_t>(target)];
-    if (a.dead) return fail("That target is invalid.");
+    if (a.dead || a.Aboard()) return fail("That target is invalid.");
     SetFacingFromVector(a, static_cast<float>(t.world[0] - a.world[0]),
                         static_cast<float>(t.world[2] - a.world[2]));
     // REACH.  The order-0x17 executor is not in any dump, so the limit used
@@ -6663,7 +6675,7 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
     }
     LiveEntity& a = m_entities[static_cast<size_t>(actor)];
     const int skillIdx = SkillIndexFromName(skill);
-    if (skillIdx < 0 || a.dead) {
+    if (skillIdx < 0 || a.dead || a.Aboard()) {
         say("Cannot do that.");
         return false;
     }
@@ -7329,6 +7341,31 @@ std::vector<int32_t> Scene::Vehicles() const {
     return out;
 }
 
+int32_t Scene::VehicleCapacity(const LiveEntity& v) const {
+    // `IsPassengerCapacityReached` compares the occupied slots with
+    // `1 + (Gunner Enabled) + Num Passangers`: the seat count leaves out the
+    // driver and the gunner.
+    return 1 + (v.gunnerEnabled ? 1 : 0) + std::max(0, v.seats);
+}
+
+std::vector<int32_t> Scene::VehicleOccupants(int32_t vehicle) const {
+    std::vector<int32_t> out;
+    if (vehicle < 0 || static_cast<size_t>(vehicle) >= m_entities.size()) return out;
+    const LiveEntity& v = m_entities[static_cast<size_t>(vehicle)];
+    if (v.driver >= 0) out.push_back(v.driver);
+    if (v.gunner >= 0) out.push_back(v.gunner);
+    for (int32_t p : v.passengers) out.push_back(p);
+    return out;
+}
+
+int32_t Scene::PilotSkill(const LiveEntity& a) const {
+    // The five injury tests (`IsRightLegInjured` .. `IsWinded`, vtable
+    // 0x42c-0x440) are all false here, so the penalty is 0.  `IsUnconscious`
+    // is the knockdown here, which is the port's only unconscious state.
+    if (a.dead || a.knockedDown) return 0;
+    return a.attr.skills[kSkillPilot];
+}
+
 bool Scene::VehicleMount(int32_t actor, int32_t vehicle, std::string* whyNot) {
     auto fail = [&](const char* w) {
         if (whyNot) *whyNot = w;
@@ -7339,64 +7376,115 @@ bool Scene::VehicleMount(int32_t actor, int32_t vehicle, std::string* whyNot) {
     LiveEntity& a = m_entities[static_cast<size_t>(actor)];
     LiveEntity& v = m_entities[static_cast<size_t>(vehicle)];
     if (!v.isVehicle) return fail("not a vehicle");
-    if (a.dead) return fail("dead");
-    if (a.inVehicle >= 0) return fail("already aboard");
-    // `Vehicle::IsPassengerCapacityReached @00584f60`: the seat count is the
-    // `.ent`'s "Num Passangers".
-    const int32_t taken = (v.driver >= 0 ? 1 : 0) + (v.gunner >= 0 ? 1 : 0) +
-                          static_cast<int32_t>(v.passengers.size());
-    if (taken >= std::max(1, v.seats)) return fail("the vehicle is full");
-    if (v.driver < 0) {
-        v.driver = actor;
-    } else if (v.gunnerEnabled && v.gunner < 0) {
-        v.gunner = actor;
-    } else {
-        v.passengers.push_back(actor);
+    // Riding another vehicle: `use_code = 0x20`.
+    if (a.inVehicle >= 0 && a.inVehicle != vehicle) return fail("Cannot perform that action.");
+    // Someone aboard, and the vehicle's side and the user's are enemies
+    // (`GetFactionRelationForEntity < 0`).
+    if (!VehicleOccupants(vehicle).empty() && Hostile(v, a)) {
+        return fail("That is not your vehicle.");                     // log_vehicleEnemy
     }
+    if (!a.isActor || a.dead) return fail("Cannot perform that action.");
+    if (a.inVehicle == vehicle) {
+        // The dismount arm, with no exit point set: the nearest free spot to
+        // the user, which is where the vehicle is.
+        return VehicleDismount(actor, v.world[0], v.world[2], whyNot);
+    }
+    if (!v.destReached) return fail("You cannot board a moving vehicle.");   // log_vehicleMoving
+    if (v.dead) return fail("That item is broken.");                         // log_brokenItem
+    if (static_cast<int32_t>(VehicleOccupants(vehicle).size()) >= VehicleCapacity(v)) {
+        return fail("There is no room left.");                              // log_vehicleFull
+    }
+    // The original passengers' array is seven `seat` references.
+    if (v.driver >= 0 && !(v.gunnerEnabled && v.gunner < 0) && v.passengers.size() >= 7) {
+        return fail("There is no room left.");
+    }
+
+    // Off the map, and carried with the vehicle from now on.
     a.inVehicle = vehicle;
     a.moving = false;
     a.path.clear();
-    Logf("%s boards %s (%s)", a.label.c_str(), v.label.c_str(),
+    a.pendingUse = -1;
+    SetEntityWorldPos(a, v.wpos);
+    RefreshDynamicBlockers();
+    // The seat.  A user who pilots better than the driver takes the wheel, and
+    // the driver it displaces is seated like any other boarder.
+    int32_t seated = actor;
+    if (v.driver < 0) {
+        v.driver = actor;
+        seated = -1;
+        // Not disabled: "Idle", the engine running.
+        SetAnimationType(v, "Idle");
+    } else if (PilotSkill(a) > PilotSkill(m_entities[static_cast<size_t>(v.driver)])) {
+        seated = v.driver;
+        v.driver = actor;
+    }
+    if (seated >= 0) {
+        if (v.gunnerEnabled && v.gunner < 0) {
+            v.gunner = seated;
+        } else {
+            v.passengers.push_back(seated);
+        }
+    }
+    // `Vehicle+0x163 = user+0x163`: the vehicle is now on the user's side.
+    v.playerIndex = a.playerIndex;
+    Logf("%s boards %s (%s)", a.ShownName().c_str(), v.ShownName().c_str(),
          v.driver == actor ? "driver" : (v.gunner == actor ? "gunner" : "passenger"));
     return true;
 }
 
-bool Scene::VehicleDismount(int32_t actor, std::string* whyNot) {
-    if (actor < 0 || static_cast<size_t>(actor) >= m_entities.size()) {
-        if (whyNot) *whyNot = "no actor";
+bool Scene::VehicleDismount(int32_t actor, int32_t exitX, int32_t exitZ, std::string* whyNot) {
+    auto fail = [&](const char* w) {
+        if (whyNot) *whyNot = w;
         return false;
-    }
+    };
+    if (actor < 0 || static_cast<size_t>(actor) >= m_entities.size()) return fail("no actor");
     LiveEntity& a = m_entities[static_cast<size_t>(actor)];
-    if (a.inVehicle < 0) {
-        if (whyNot) *whyNot = "not aboard";
-        return false;
+    if (a.inVehicle < 0) return fail("not aboard");
+    const int32_t vehicle = a.inVehicle;
+    LiveEntity& v = m_entities[static_cast<size_t>(vehicle)];
+    // `Entity_FindNearestFreeGroundTileAndReposition`; no free spot is
+    // `use_code |= 0x20`, and the rider stays aboard.  The rider is still off
+    // the map while it is searched for, so it doesn't block itself, and the
+    // vehicle does (see ActorBoxFree).
+    int32_t fx = 0, fz = 0;
+    if (!FindNearestFreeGroundTile(a, exitX, exitZ, &fx, &fz)) {
+        return fail("Cannot perform that action.");
     }
-    LiveEntity& v = m_entities[static_cast<size_t>(a.inVehicle)];
-    // `Vehicle::VehiclePassengerDisembarkAllowed @00587ef0` searches the box
-    // around the vehicle for a free cell; the search bounds come from
-    // `Vehicle::ComputeDisembarkSearchBounds @005884f0`.  Here the first
-    // walkable navigation cell within three tiles wins.
-    int32_t bestX = v.world[0], bestZ = v.world[2];
-    bool found = false;
-    for (int32_t r = 4; r <= 12 && !found; r += 4) {
-        for (int32_t dz = -r; dz <= r && !found; dz += 3) {
-            for (int32_t dx = -r; dx <= r && !found; dx += 3) {
-                const int32_t cx = m_nav.CellX(v.world[0] + dx);
-                const int32_t cz = m_nav.CellZ(v.world[2] + dz);
-                if (!m_nav.Open(cx, cz)) continue;
-                bestX = v.world[0] + dx;
-                bestZ = v.world[2] + dz;
-                found = true;
+    if (v.driver == actor) {
+        // `RemovePilotAndEquipEjectedItem`, then, while anyone is left,
+        // `Vehicle_RemoveEntityFromAnySlot` pulls out the best pilot among
+        // them and `MountPilotAndCreateController` gives them the wheel.
+        v.driver = -1;
+        int32_t best = -1;
+        auto consider = [&](int32_t c) {
+            if (c < 0) return;
+            if (best < 0 || PilotSkill(m_entities[static_cast<size_t>(c)]) >
+                                PilotSkill(m_entities[static_cast<size_t>(best)])) {
+                best = c;
             }
+        };
+        consider(v.gunner);
+        for (int32_t p : v.passengers) consider(p);
+        if (best >= 0) {
+            if (v.gunner == best) v.gunner = -1;
+            v.passengers.erase(std::remove(v.passengers.begin(), v.passengers.end(), best),
+                               v.passengers.end());
+            v.driver = best;
         }
+    } else if (v.gunner == actor) {
+        v.gunner = -1;
+    } else {
+        v.passengers.erase(std::remove(v.passengers.begin(), v.passengers.end(), actor),
+                           v.passengers.end());
     }
-    if (v.driver == actor) v.driver = -1;
-    if (v.gunner == actor) v.gunner = -1;
-    v.passengers.erase(std::remove(v.passengers.begin(), v.passengers.end(), actor),
-                       v.passengers.end());
+    // Nobody at the wheel and standing still: "Parked".
+    if (v.driver < 0 && v.destReached && !v.dead) SetAnimationType(v, "Parked");
     a.inVehicle = -1;
-    PlaceEntity(actor, bestX, bestZ);
-    Logf("%s leaves %s at world (%d, %d)", a.label.c_str(), v.label.c_str(), bestX, bestZ);
+    PlaceEntity(actor, fx, fz);
+    // The rider faces the vehicle it left.
+    SetFacingFromVector(a, static_cast<float>(v.world[0] - fx),
+                        static_cast<float>(v.world[2] - fz));
+    Logf("%s leaves %s at world (%d, %d)", a.ShownName().c_str(), v.ShownName().c_str(), fx, fz);
     return true;
 }
 
@@ -7480,9 +7568,7 @@ bool Scene::VehicleStep(LiveEntity& v) {
     // The occupants ride along.
     const int32_t self = static_cast<int32_t>(&v - m_entities.data());
     for (LiveEntity& p : m_entities) {
-        if (p.inVehicle == self) {
-            for (int k = 0; k < 3; ++k) p.world[k] = v.world[k];
-        }
+        if (p.inVehicle == self) SetEntityWorldPos(p, v.wpos);
     }
     return true;
 }
@@ -7978,7 +8064,8 @@ void Scene::StepPendingUse() {
     }
 }
 
-bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* openedLoot) {
+bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* openedLoot,
+                       bool run) {
     if (openedLoot != nullptr) *openedLoot = false;
     auto fail = [&](const char* w) {
         if (whyNot != nullptr) *whyNot = w;
@@ -7988,7 +8075,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
     if (target < 0 || static_cast<size_t>(target) >= m_entities.size()) return fail("no target");
     if (actor == target) return fail("Can not do that.");
     LiveEntity& a = m_entities[static_cast<size_t>(actor)];
-    if (!a.isCombatant || a.dead) return fail("Can not do that.");
+    if (!a.isCombatant || a.dead || a.Aboard()) return fail("Can not do that.");
     LiveEntity& t = m_entities[static_cast<size_t>(target)];
 
     // A corpse: `Actor::IsLegalTarget` is false once an actor is dead, and the
@@ -8004,7 +8091,9 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
     // ScienceSwitch and Alarm are ported.
     const bool usable = t.className == "Switch" || t.className == "ScienceSwitch" ||
                         t.className == "Alarm";
-    if (!corpse && !container && !ground && !t.isDoor && !usable) {
+    // `Vehicle::CanBeActivated` is true: using one is getting in.
+    const bool vehicle = t.isVehicle;
+    if (!corpse && !container && !ground && !t.isDoor && !usable && !vehicle) {
         // `Entity::CanBeActivated` false: `use_code |= 0x40`.
         return fail("That does nothing.");
     }
@@ -8026,7 +8115,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
         // `StepPendingUse` retries every tick until the actor is in reach or
         // the walk gives up.
         a.pendingUse = target;
-        OrderMove(actor, t.world[0], t.world[2], false);
+        OrderMove(actor, t.world[0], t.world[2], run);
         if (whyNot != nullptr) {
             *whyNot = Fmt("Out of range. (gap %.2f m) -- walking to it",
                           static_cast<double>(ReachGap(a, t)));
@@ -8037,10 +8126,18 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
     // 5. `Tables::ActionTypes["activate"]` (2 AP) -- or "pickup" (1) for a
     //    ground item, which is the action `Actor::ActorPickupItem @0055df60`
     //    names.  `use_code |= 8`, `log_badAP`.
-    const int32_t cost = ActionTypeCost(ground ? "pickup" : "activate");
+    //    A vehicle names its own: `Vehicle::GetAPCost @005895c0` is
+    //    "embark" (2).
+    const int32_t cost = ActionTypeCost(ground ? "pickup" : (vehicle ? "embark" : "activate"));
     if (m_combatMode != 0) {
         if (!IsTurnActiveFor(actor)) return fail("not this entity's turn");
         if (a.ap < static_cast<float>(cost)) return fail("Not enough action points.");
+    }
+
+    if (vehicle) {
+        // As for a usable, the AP go before `Vehicle::MaybeUseEntity`.
+        if (m_combatMode != 0) a.ap -= static_cast<float>(cost);
+        return VehicleMount(actor, target, whyNot);
     }
 
     if (usable) {
