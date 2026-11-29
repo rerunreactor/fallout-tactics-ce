@@ -658,6 +658,24 @@ bool WorldClick(int32_t x, int32_t y, bool right, bool shift, bool ctrl) {
         return true;
     }
 
+    // A vehicle that isn't ours is a target too (`Vehicle::IsLegalTarget`):
+    // a left click fires at it when its side is hostile -- any other one is
+    // got into, below -- and a right click fires at it regardless.
+    if (hit >= 0 && ents[static_cast<size_t>(hit)].isVehicle &&
+        ents[static_cast<size_t>(hit)].playerIndex != mine &&
+        g.scenep->IsLegalTarget(ents[static_cast<size_t>(hit)]) &&
+        (right || (g.scenep->Selected() >= 0 && g.scenep->IsHostile(g.scenep->Selected(), hit)))) {
+        std::string why;
+        bool any = false;
+        for (int32_t s : g.scenep->Selection()) {
+            any |= g.scenep->OrderAttack(s, hit, &why);
+        }
+        std::printf("click (%d,%d) -> attack %s: %s\n", x, y,
+                    ents[static_cast<size_t>(hit)].ShownName().c_str(),
+                    any ? "firing" : why.c_str());
+        return true;
+    }
+
     // "Left Click on Target: Fire Weapon" / "Right Click: Fire".
     if (hit >= 0 && ents[static_cast<size_t>(hit)].isCombatant &&
         !ents[static_cast<size_t>(hit)].dead && !hitOurs) {

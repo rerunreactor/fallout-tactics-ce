@@ -383,6 +383,11 @@ std::string Ui::PickCursor(Scene* scene) {
             if (me >= 0 && scene->IsHostile(me, hit)) return "attack";
             if (m_ctrl) return "attackFriendly";
         }
+        // A hostile vehicle is fired at like a hostile actor.
+        if (t.isVehicle && t.playerIndex != mine && scene->IsLegalTarget(t)) {
+            const int32_t me = scene->Selected();
+            if (me >= 0 && scene->IsHostile(me, hit)) return "attack";
+        }
         // 6b. talk.
         if (scene->TalkTarget(hit)) return "speech";
         // 6c. anything else the pointer is over -> use.  This is
