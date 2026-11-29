@@ -7918,6 +7918,126 @@ bool Scene::VehicleBoxBlocked(const LiveEntity& v, float x, float z, float headi
     return false;
 }
 
+// The actors of normal size the vehicle's box covers at (x, z): the ones it
+// drives over rather than into (`IsEntityLargeCreatureSize @005806f0`).
+std::vector<int32_t> Scene::VehicleTouches(const LiveEntity& v, float x, float z,
+                                           float heading) const {
+    std::vector<int32_t> out;
+    const float halfW = std::max(0.5f, v.vWidth * 0.5f) * kEntityWorldScale;
+    const float halfL = std::max(0.5f, v.vLength * 0.5f) * kEntityWorldScale;
+    const float fx = std::sin(heading), fz = std::cos(heading);
+    const float rx = fz, rz = -fx;
+    const float cx = x * kEntityWorldScale, cz = z * kEntityWorldScale;
+    for (size_t i = 0; i < m_entities.size(); ++i) {
+        const LiveEntity& o = m_entities[i];
+        if (!o.isActor || !IsLegalTarget(o) || IsLargeCreature(o.raceType)) continue;
+        const float ox = static_cast<float>(o.world[0]) - cx;
+        const float oz = static_cast<float>(o.world[2]) - cz;
+        const float oh = static_cast<float>(std::max(o.bbox[0], o.bbox[2])) * 0.5f;
+        const float along = ox * fx + oz * fz, across = ox * rx + oz * rz;
+        if (std::fabs(along) < halfL + oh && std::fabs(across) < halfW + oh) {
+            out.push_back(static_cast<int32_t>(i));
+        }
+    }
+    return out;
+}
+
+// `Vehicle::GetMinDmg @00589460` and `Vehicle::GetMaxDmg @00589510`, through
+// `Vehicle::GetDamageParamFromSkill @00589650`: f = 0.5 + 0.005 * the
+// driver's adjusted Pilot skill, or 1 with nobody at the wheel.  Against
+// something else the band is trunc(5k * f) .. trunc(f) * 10k, with k 2 at a
+// run and 1 otherwise; against the vehicle itself, in a crash, it is
+// trunc(2 * clamp(2 - f, 0.5, 2)) .. 5 * trunc(clamp(2 - trunc(f), 0.5, 2)).
+// The truncations are the original's: below a Pilot of 100 the top of the
+// first band is 0, so the roll falls between 0 and the bottom.
+void Scene::VehicleDamageBand(const LiveEntity& v, bool self, int32_t* lo, int32_t* hi) const {
+    const float f = v.driver >= 0
+                        ? 0.5f + 0.005f * static_cast<float>(
+                                              PilotSkill(m_entities[static_cast<size_t>(v.driver)]))
+                        : 1.0f;
+    if (self) {
+        const float a = std::max(0.5f, std::min(2.0f, 2.0f - f));
+        const float b = std::max(0.5f, std::min(2.0f, 2.0f - static_cast<float>(
+                                                                 static_cast<int32_t>(f))));
+        *lo = static_cast<int32_t>(a + a);
+        *hi = static_cast<int32_t>(b) * 5;
+        return;
+    }
+    const int32_t k = v.vrun ? 2 : 1;
+    *lo = static_cast<int32_t>(static_cast<float>(5 * k) * f);
+    *hi = static_cast<int32_t>(f) * k * 10;
+}
+
+// One "vehicle" hit, the spread `FinalizeCombatMessageFields @00611730` sends
+// to a sure single hit with no critical: the vehicle's band, rolled once, less
+// the target's normal threshold and resistance, times the vehicle's damage
+// multiplier (1).  `from` is who it counts against: the driver, or the
+// vehicle itself in a crash.
+void Scene::VehicleHit(LiveEntity& v, int32_t from, LiveEntity& t) {
+    int32_t lo = 0, hi = 0;
+    VehicleDamageBand(v, &t == &v, &lo, &hi);
+    int32_t d = m_rng.RangeI(static_cast<float>(lo), static_cast<float>(hi));
+    d = static_cast<int32_t>(static_cast<float>(d) - static_cast<float>(t.attr.thresh[kDmgNormal]));
+    d = static_cast<int32_t>(static_cast<float>(d) - static_cast<float>(t.attr.resist[kDmgNormal]) *
+                                                         static_cast<float>(d) *
+                                                         k::kPercentToFraction);
+    if (d < 0) d = 0;
+    const int32_t hpBefore = t.hp;
+    const bool wasDisabled = t.isVehicle && VehicleDisabled(t);
+    t.hp -= d;
+    if (&t == &v) {
+        Logf("%s takes %d damage in the crash HP %d->%d", v.ShownName().c_str(), d, hpBefore,
+             std::max(0, t.hp));
+    } else {
+        Logf("%s runs into %s: %d damage HP %d->%d", v.ShownName().c_str(), t.ShownName().c_str(),
+             d, hpBefore, std::max(0, t.hp));
+    }
+    LiveEntity* credit = from >= 0 ? &m_entities[static_cast<size_t>(from)] : nullptr;
+    if (t.isVehicle) {
+        VehicleDamaged(t, wasDisabled, "normal");
+    } else if (t.hp <= 0) {
+        KillEntity(t, "normal", d, 1);
+    } else {
+        const int32_t ti = static_cast<int32_t>(&t - m_entities.data());
+        if (from >= 0) {
+            t.lastAttacker = from;
+            AiRaiseEvent(ti, kEvTookDamage, from);
+        }
+        t.aiEngaged = true;
+    }
+    if (hpBefore > 0 && t.dead && credit != nullptr && credit != &t) {
+        ++credit->kills;
+        m_script.CountPlayerKill(credit->playerIndex, t.playerIndex);
+    }
+}
+
+// `Vehicle::ApplyVehicleCollisionDamageToEntity @00580830`, over everything
+// the box touches at the new position.  `speed` is the forward speed,
+// m/s.  A large creature is hurt only at half the vehicle's Max Speed or
+// more (`_DAT_007fd93c`), another vehicle only at its full Max Speed, and an
+// actor of normal size whenever the box is over it -- every step it is.
+void Scene::VehicleCollisionDamage(LiveEntity& v, const std::vector<int32_t>& touched,
+                                   float speed) {
+    for (int32_t i : touched) {
+        LiveEntity& t = m_entities[static_cast<size_t>(i)];
+        if (&t == &v || !IsLegalTarget(t)) continue;
+        if (t.isVehicle) {
+            if (speed < v.maxSpeed) continue;
+        } else if (IsLargeCreature(t.raceType)) {
+            if (!(speed >= v.maxSpeed * 0.5f)) continue;
+        }
+        VehicleHit(v, v.driver, t);
+    }
+}
+
+// `Vehicle::ApplyVehicleSpeedCrashDamage @00588ab0`: a vehicle that runs into
+// something solid faster than its walking Max Speed -- so only at a run --
+// hurts itself.
+void Scene::VehicleCrashDamage(LiveEntity& v, float speed) {
+    if (!v.vrun || !(speed > v.maxSpeed)) return;
+    VehicleHit(v, static_cast<int32_t>(&v - m_entities.data()), v);
+}
+
 bool Scene::VehicleDrive(int32_t vehicle, int32_t worldX, int32_t worldZ, bool run,
                          std::string* whyNot, bool append) {
     auto fail = [&](const char* w) {
@@ -8085,16 +8205,23 @@ bool Scene::VehicleStep(LiveEntity& v) {
     const float nx = v.wpos[0] + v.vel[0] * kVehicleStep;
     const float nz = v.wpos[2] + v.vel[2] * kVehicleStep;
     int32_t hit = -1;
-    if (VehicleBoxBlocked(v, nx, nz, v.heading, &hit)) {
-        // Something solid: `Move` turns the velocity round and stops.  The
-        // damage it does to both (`ApplyVehicleCollisionDamageToEntity`,
-        // `ApplyVehicleSpeedCrashDamage`) isn't ported.
+    const bool blocked = VehicleBoxBlocked(v, nx, nz, v.heading, &hit);
+    // `CheckBoundingBoxCollisionEntities` lists everything in the box: the
+    // actors it drives over and the solid thing it ran into, if any.
+    std::vector<int32_t> touched = VehicleTouches(v, nx, nz, v.heading);
+    if (hit >= 0) touched.push_back(hit);
+    if (blocked) {
+        // Something solid: `Move` hurts what it hit and, fast enough, itself,
+        // turns the velocity round and stops.
         Logf("%s hits %s at world (%d, %d)", v.ShownName().c_str(),
              hit >= 0 ? m_entities[static_cast<size_t>(hit)].ShownName().c_str() : "an obstacle",
              v.world[0], v.world[2]);
+        VehicleCollisionDamage(v, touched, along);
+        VehicleCrashDamage(v, along);
         VehicleStop(v);
         return false;
     }
+    if (!touched.empty()) VehicleCollisionDamage(v, touched, along);
     PlaceEntity(self, static_cast<int32_t>(std::lround(nx * kEntityWorldScale)),
                 static_cast<int32_t>(std::lround(nz * kEntityWorldScale)));
     // PlaceEntity snaps to whole world units; keep the exact position.
