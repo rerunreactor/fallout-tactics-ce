@@ -140,6 +140,10 @@ struct NavGrid {
     // that fills `surface`, from the tile that won the height.
     std::vector<uint8_t> material;
     std::vector<uint8_t> stat;       // static blockers: walls, tall objects
+    // What stops a vehicle: the same tiles less the Ethereal ones ("walk
+    // through": grass, low rubble, dead plants), but any that rise more than
+    // the one-unit step a vehicle climbs (see Scene::VehicleBoxBlocked).
+    std::vector<uint8_t> solid;
     // The top of the tallest static blocker over each cell, and what that
     // blocker does to a line of fire (milestone 8).  `kNoFloor` where nothing
     // blocks.  The line-of-fire code is `kLos*` below.
@@ -199,9 +203,11 @@ struct NavGrid {
     }
 
     // Marks every cell the box [x0,x1) x [z0,z1) touches, when the box rises
-    // more than `kBlockHeight` above that cell's own surface.
+    // more than `rise` (a walker's `kBlockHeight` unless given) above that
+    // cell's own surface.
     void MarkBox(std::vector<uint8_t>& target, int32_t x0, int32_t z0, int32_t x1, int32_t z1,
-                 int32_t topY, std::vector<int16_t>* topOut = nullptr);
+                 int32_t topY, std::vector<int16_t>* topOut = nullptr,
+                 int32_t rise = kBlockHeight);
 
     static int32_t FloorDiv(int32_t a, int32_t b) {
         return a >= 0 ? a / b : -(((-a) + b - 1) / b);

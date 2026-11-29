@@ -23,13 +23,14 @@ void NavGrid::Reset(int32_t x0, int32_t z0, int32_t x1, int32_t z1) {
     surface.assign(static_cast<size_t>(nx) * nz, kNoFloor);
     material.assign(static_cast<size_t>(nx) * nz, 0);
     stat.assign(static_cast<size_t>(nx) * nz, 0);
+    solid.assign(static_cast<size_t>(nx) * nz, 0);
     statTop.assign(static_cast<size_t>(nx) * nz, kNoFloor);
     los.assign(static_cast<size_t>(nx) * nz, kLosClear);
     dyn.assign(static_cast<size_t>(nx) * nz, 0);
 }
 
 void NavGrid::MarkBox(std::vector<uint8_t>& target, int32_t x0, int32_t z0, int32_t x1, int32_t z1,
-                      int32_t topY, std::vector<int16_t>* topOut) {
+                      int32_t topY, std::vector<int16_t>* topOut, int32_t rise) {
     const int32_t cx0 = CellX(x0), cx1 = CellX(x1 - 1);
     const int32_t cz0 = CellZ(z0), cz1 = CellZ(z1 - 1);
     for (int32_t cz = cz0; cz <= cz1; ++cz) {
@@ -42,7 +43,7 @@ void NavGrid::MarkBox(std::vector<uint8_t>& target, int32_t x0, int32_t z0, int3
             // A blocker above a cell with no floor is irrelevant -- nothing can
             // stand there anyway -- but marking it keeps the two tests
             // independent, which is what the fallback in FindPath wants.
-            if (s == kNoFloor || topY - s > kBlockHeight) {
+            if (s == kNoFloor || topY - s > rise) {
                 target[i] = 1;
                 if (topOut != nullptr && (*topOut)[i] < static_cast<int16_t>(topY)) {
                     (*topOut)[i] = static_cast<int16_t>(topY);

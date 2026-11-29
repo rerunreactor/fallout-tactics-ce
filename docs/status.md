@@ -30,7 +30,8 @@ It was checked against the code. In the source, every approximation is labelled 
 - Movement uses an A* search over a one-unit grid, with the neighbour rule from the original, speeds taken from the sprites, facing and stances. A computer-controlled walker opens a shut door by walking into it and stops in front of it, as in the original. A squad member stops at a shut door, and opens it when the player uses it.
 - Doors lock. A locked door opens with its key, a switch that shares its tag, a script, or the Lockpick skill when its Chance to Unlock isn't 0. A laser door, such as a force barrier, answers only a switch or a script.
 - Squad members get in and out of vehicles as in the original. Ctrl-click a vehicle and the selection walks up and gets in; Ctrl-click the ground and the selected riders get out there. The best pilot drives, the next one in takes the gun if the vehicle has one, and the rest take the seats. A vehicle someone hostile holds, a moving one, a wrecked one and a full one refuse you with the game's own messages. A rider is off the map until it gets out: nobody sees it or shoots at it. Clicking your vehicle selects its driver, and pointing at it lists who is aboard.
-- Vehicles can be driven and fired in a simplified form, but so far only through the scripted `--vehicle` option.
+- Vehicles drive as in the original. With the driver selected, click the ground and the vehicle heads there; Shift-click runs it at its Max Run Speed. A point more than 120° off the nose is reached in reverse, and never at a run. It accelerates at its own rate, turns at most its Turning Rate each step, and stops once within 3 m. It climbs a kerb one unit high, and stops dead against anything taller, a closed door, another vehicle or a large creature, such as a robot or a brahmin. It drives through people of normal size.
+- A vehicle's weapon can be fired only through the scripted `--vehicle` option.
 
 ### Combat
 
@@ -148,6 +149,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Formations | The squad spawns on a ring of radius 6 world units around the spawn point. A group move spreads members over a fixed eight-slot ring. | `SpawnEntityGroupInFormation@004f5a10` and `ComputePlayerGroupCentroid@0049b770` aren't recovered. |
 | Animated tiles | One map-wide counter, one frame per tick. | Inferred from a sprite that plays the same frames, and from FreeFT. |
 | Smooth movement | Positions are interpolated between ticks. This is a port addition; `--no-interp` turns it off. | The original moves actors once per 70 ms tick and doesn't interpolate. |
+| What stops a vehicle | The vehicle's box, Width by Length turned to its heading, is tested against the navigation grid: a cell with no floor, or under a tile that isn't Ethereal and rises more than one unit, stops it. Closed doors, other vehicles and large creatures stop it by their boxes. A vehicle sits on the grid's floor, with no gravity or bounce. | The original sweeps the box through each tile's collision lines (`Vehicle::CheckBoundingBoxCollisionEntities@00580d80`), which the port doesn't load. |
 
 ### Combat
 
@@ -201,7 +203,6 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Campaign clock | One game minute per world-map pixel travelled. | Nothing found reads the original's campaign clock. |
 | Fog of war | Clears one tile around the squad. | The reveal function isn't recovered. |
 | Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds. | There's no quartermaster window yet. |
-| Vehicles | Turning snaps, and speed is clamped to the vehicle's maximum. | Simplified. |
 
 ### Sound
 
@@ -251,7 +252,8 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Options and credits on the front end | The title menu's entries only print a message. |
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
 | Overwatch and combat experience | Ending a member's turn doesn't put them on overwatch. When a fight ends, the original grants each player's squad experience (`ActionPlayerAddExperience_GrantXPToSquadAndLog`, from `World::EndCombatAndGrantSquadXP@00506fe0`); the port grants none. Kills don't earn experience either, because no dump or shipped file gives the table. |
-| Vehicle controls | The interface has no way to drive a vehicle or fire its weapon; both are reachable only through `--vehicle`. A vehicle takes no turn in turn-based play: it isn't a combatant here. The original gives each vehicle a turn of its own, even in squad mode, where `AdvanceCombatTurnPhase@00506b30` leaves vehicles out of the squad's shared turn (`SetOverwatchForReadyPlayerUnits@00509480`). |
+| Vehicle controls | The interface has no way to fire a vehicle's weapon; it's reachable only through `--vehicle`. A vehicle takes no turn in turn-based play, so it can't be driven there: it isn't a combatant here. The original gives each vehicle a turn of its own, even in squad mode, where `AdvanceCombatTurnPhase@00506b30` leaves vehicles out of the squad's shared turn (`SetOverwatchForReadyPlayerUnits@00509480`). |
+| Vehicle damage | Vehicles can't be shot, wrecked or repaired, and hitting a wall or running someone over does no damage (`Vehicle::ApplyAttackResultToEntity@00588d90`, `Vehicle::ApplyVehicleCollisionDamageToEntity@00580830`, `Vehicle::ApplyVehicleSpeedCrashDamage@00588ab0`). |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |

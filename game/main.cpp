@@ -733,8 +733,23 @@ bool WorldClick(int32_t x, int32_t y, bool right, bool shift, bool ctrl) {
     int moved = 0, k = 0;
     bool anyRun = false;
     for (int32_t s : g.scenep->Selection()) {
+        const LiveEntity& m = ents[static_cast<size_t>(s)];
+        const bool run = RunFlagFor(m, forceRun);
+        // `Actor_HandleGoToCommandOrQueueAttack @00546100`: a driver's move
+        // order goes to the vehicle (`Vehicle::SetDestination`), to the point
+        // itself; any other rider's does nothing.
+        if (m.Aboard()) {
+            const LiveEntity& v = ents[static_cast<size_t>(m.inVehicle)];
+            std::string why;
+            if (v.driver == s && g.scenep->VehicleDrive(m.inVehicle, wx, wz, run, &why)) {
+                ++moved;
+                anyRun |= run;
+            } else if (v.driver == s && !why.empty() && g.uiOn && g.ui.Ready()) {
+                g.ui.PushMessage(why);
+            }
+            continue;
+        }
         const int slot = k % 8;
-        const bool run = RunFlagFor(ents[static_cast<size_t>(s)], forceRun);
         anyRun |= run;
         if (g.scenep->OrderMove(s, wx + kRing[slot][0], wz + kRing[slot][1], run)) ++moved;
         ++k;
@@ -757,7 +772,8 @@ void RunOrders() {
         const std::string arg = s.substr(c2 + 1);
         int64_t v[2] = {0, 0};
         // MILESTONE 12: the vehicle verbs.
-        if (what == "mount" || what == "dismount" || what == "drive" || what == "fire") {
+        if (what == "mount" || what == "dismount" || what == "drive" || what == "queue" ||
+            what == "fire") {
             int64_t a[3] = {0, 0, 0};
             std::string why;
             bool ok = false;
@@ -779,9 +795,11 @@ void RunOrders() {
                     ez = v.world[2];
                 }
                 ok = g.scenep->VehicleDismount(i, ex, ez, &why);
-            } else if (what == "drive" && ft::ParseInts(arg.c_str(), 3, a)) {
+            } else if ((what == "drive" || what == "queue") && ft::ParseInts(arg.c_str(), 3, a)) {
+                // "v,x,z[,run]"; queue appends the point.
+                const bool run = arg.find(",run") != std::string::npos;
                 ok = g.scenep->VehicleDrive(static_cast<int32_t>(a[0]), static_cast<int32_t>(a[1]),
-                                            static_cast<int32_t>(a[2]), &why);
+                                            static_cast<int32_t>(a[2]), run, &why, what == "queue");
             } else if (what == "fire" && ft::ParseInts(arg.c_str(), 2, a)) {
                 ok = g.scenep->VehicleFire(static_cast<int32_t>(a[0]), static_cast<int32_t>(a[1]),
                                            &why);
