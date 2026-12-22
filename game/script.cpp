@@ -82,6 +82,9 @@ bool LoadWorldBlob(const std::string& path, std::vector<uint8_t>* blob, std::str
     return true;
 }
 
+// World+0x2c9, which `World::World @005046b0` sets and nothing else writes.
+constexpr int64_t kRelationStepMs = 30000;
+
 // The sections are found by scanning for their tag, exactly as
 // mapview/mis.cpp's ParseMapManager does: World::LoadWorldSections is in no
 // dump, so the order of the top-level sections is not established.
@@ -325,6 +328,9 @@ bool MissionScript::Load(const std::string& misPath, std::string* errorOut) {
                 for (int b = 0; b < 9; ++b)
                     m_align[a][b] = static_cast<int8_t>(m[a * 9 + b]);
         }
+        // `World::LoadWorldSections @004eb870` copies it to the live one.
+        std::memcpy(m_relation, m_align, sizeof(m_relation));
+        m_relationStepMs = kRelationStepMs;
     }
 
     // --- <speech_node> 3 --------------------------------------------------
@@ -516,26 +522,69 @@ const WorldZone* MissionScript::Zone(const std::string& name) const {
     return nullptr;
 }
 
+// `GetFactionRelationValue @00505880` and `SetFactionRelationValue @005059e0`
+// turn the pair round when `a` is a human's (@004e0110) and `b` a computer's
+// (@004e0120), so between those two only the computer's opinion counts.
+std::pair<int32_t, int32_t> MissionScript::RelationCell(int32_t a, int32_t b) const {
+    const PlayerDef& pa = m_players[static_cast<size_t>(a)];
+    const PlayerDef& pb = m_players[static_cast<size_t>(b)];
+    if (pa.side == 2 && pb.side == 1) return {pb.team, pa.team};
+    return {pa.team, pb.team};
+}
+
 // GetFactionRelationValue @00505880.
 int32_t MissionScript::Relation(int32_t a, int32_t b) const {
     const int32_t n = static_cast<int32_t>(m_players.size());
     if (a < 0 || b < 0 || a >= n || b >= n) return 0;
     if (a == 0 || b == 0) return 0;      // player 0 is Scenery
     if (a == b) return 10;
-    const int32_t ta = m_players[static_cast<size_t>(a)].team;
-    const int32_t tb = m_players[static_cast<size_t>(b)].team;
-    if (ta > 0 && tb > 0 && ta < 9 && tb < 9) {
-        // The original picks matrix[ta][tb] or its transpose depending on
-        // UnknownRelatedToPlayerType(); that predicate has no body in any dump,
-        // so only the default branch is ported.
-        return m_align[ta][tb];
+    const std::pair<int32_t, int32_t> c = RelationCell(a, b);
+    if (c.first > 0 && c.second > 0 && c.first < 9 && c.second < 9) {
+        return m_relation[c.first][c.second];
     }
     return -10;   // either side has no team: hostile
 }
 
+void MissionScript::SetRelation(int32_t teamA, int32_t teamB, int32_t v) {
+    int8_t& relation = m_relation[teamA][teamB];
+    if (relation == v) return;
+    const auto name = [this](int32_t team) {
+        return static_cast<size_t>(team) < m_teams.size()
+                   ? m_teams[static_cast<size_t>(team)].name.c_str()
+                   : "?";
+    };
+    Logf("%s towards %s: %d -> %d", name(teamA), name(teamB), relation, v);
+    relation = static_cast<int8_t>(v);
+}
+
+void MissionScript::AdjustRelation(int32_t a, int32_t b, int32_t by) {
+    const int32_t n = static_cast<int32_t>(m_players.size());
+    if (a < 0 || b < 0 || a >= n || b >= n) return;
+    const std::pair<int32_t, int32_t> c = RelationCell(b, a);
+    if (c.first == c.second) return;
+    if (c.first <= 0 || c.second <= 0 || c.first >= 9 || c.second >= 9) return;
+    int32_t v = m_relation[c.first][c.second];
+    if (v > 3) v /= 2;
+    SetRelation(c.first, c.second, std::max(-10, std::min(10, v - by)));
+}
+
+void MissionScript::StepRelations(int64_t gameTimeMs) {
+    if (gameTimeMs < m_relationStepMs) return;
+    m_relationStepMs = gameTimeMs + kRelationStepMs;
+    for (int32_t a = 0; a < 9; ++a) {
+        for (int32_t b = 0; b < 9; ++b) {
+            const int32_t home = m_align[a][b], v = m_relation[a][b];
+            // A side that began neutral never forgives.
+            if (home != 0 && home != v) SetRelation(a, b, v < home ? v + 1 : v - 1);
+        }
+    }
+}
+
 void MissionScript::SetAlignment(int32_t a, int32_t b, int8_t v) {
     if (a < 0 || b < 0 || a >= 9 || b >= 9 || a == b) return;
-    m_align[a][b] = v;   // ActionSetTeamAlignment::Vtable15 @006833b0
+    // ActionSetTeamAlignment::Vtable15 @006833b0
+    m_align[a][b] = v;
+    m_relation[a][b] = v;
 }
 
 void MissionScript::Logf(const char* fmt, ...) {

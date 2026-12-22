@@ -287,6 +287,10 @@ Nine records, always.
 | Both players have a team | the matrix value |
 | Otherwise | −10 |
 
+Between a human's player and a computer's, the row is always the computer's, whichever way round it's asked. So the human team's own row doesn't matter against computer teams.
+
+These are the starting values. In play the game reads a second copy, World+0x571, which harming people changes (`AdjustFactionRelationBetweenPlayers@00502200`) and which drifts back towards these (`StepInterpolatedByteGrid@00502320`). A save holds both: this one, `<speechList>`, then the second as another 81 bytes (`World::Save@004ea450`).
+
 ### Timer and variable tables
 
 `timerTableHeader` 2 and `varTableHeader` 1 are bare tokens, without angle brackets.

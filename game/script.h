@@ -26,11 +26,13 @@
 //   GetFactionRelationValue @00505880 is hostility, and it is a
 //     table lookup, not a heuristic: 0 when either side is player 0, 10 when
 //     both are the same player, matrix[teamA][teamB] when both teams are
-//     non-zero, and -10 otherwise.  The matrix is World+0x520, a 9x9 signed
-//     byte block that World::InitWorldTeamsAndDefaults @00505200 fills with
-//     the identity (10 on the diagonal, -10 at [0][0]) before the file
-//     overwrites it.  ActionSetTeamAlignment::Vtable15 @006833b0 writes
-//     matrix[a*9 + b], which pins the index order.
+//     non-zero, and -10 otherwise.  The file's matrix is World+0x520, a 9x9
+//     signed byte block that World::InitWorldTeamsAndDefaults @00505200 fills
+//     with the identity (10 on the diagonal, -10 at [0][0]) before the file
+//     overwrites it.  The one it reads is a second, World+0x571, copied from
+//     the first when the map loads: harming someone changes it, and it drifts
+//     back.  ActionSetTeamAlignment::Vtable15 @006833b0 writes
+//     matrix[a*9 + b] in both, which pins the index order.
 //
 // The evaluation model is Trigger::TriggerConditionUpdateTimer @00679050:
 //
@@ -325,7 +327,15 @@ public:
     const WorldZone* Zone(const std::string& name) const;
 
     // GetFactionRelationValue @00505880.  Returns 0 for an unknown player.
+    // Between a human's player and a computer's it's always how the
+    // computer's team regards the human's, whichever is asked for.
     int32_t Relation(int32_t playerA, int32_t playerB) const;
+    // `AdjustFactionRelationBetweenPlayers @00502200`: `by` points less liked,
+    // and anything over 3 is halved first.
+    void AdjustRelation(int32_t playerA, int32_t playerB, int32_t by);
+    // `StepInterpolatedByteGrid @00502320`, every world tick with the game
+    // clock: feelings drift back to the map's own.
+    void StepRelations(int64_t gameTimeMs);
     int32_t TeamOf(int32_t player) const {
         return (player >= 0 && player < static_cast<int32_t>(m_players.size()))
                    ? m_players[static_cast<size_t>(player)].team
@@ -391,6 +401,9 @@ public:
     const std::string& Info() const { return m_info; }
 
 private:
+    // The live matrix's row and column for how player `a` regards player `b`.
+    std::pair<int32_t, int32_t> RelationCell(int32_t a, int32_t b) const;
+    void SetRelation(int32_t teamA, int32_t teamB, int32_t v);
     bool EvaluateCondition(Scene& scene, const ScriptObj& c);
     // The ordinary path: run the actions of an armed trigger for one tick.
     void RunActions(Scene& scene, Trigger& t);
@@ -424,7 +437,9 @@ private:
     std::vector<AmbientSound> m_ambients;    // MILESTONE 13
     std::string m_ambientMusic;
     std::vector<std::string> m_ambientOverlays;
-    int8_t m_align[9][9] = {};
+    int8_t m_align[9][9] = {};      // World+0x520, the map's
+    int8_t m_relation[9][9] = {};   // World+0x571, as things stand
+    int64_t m_relationStepMs = 0;   // World+0x518, when they next drift
 
     std::map<std::string, std::string> m_vars, m_cvars;
     std::vector<Objective> m_objectives;
