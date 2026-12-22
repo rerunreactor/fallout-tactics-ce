@@ -1382,6 +1382,19 @@ private:
     std::vector<int64_t> m_lightAccum;
     std::vector<std::string> m_lightTags;  // "Tag Name" per light
 
+    // PORT ADDITION: the pixels of the tiles a light reaches, kept from one
+    // frame to the next (by index in m_placed).
+    struct LitTile {
+        std::vector<uint8_t> rgba;
+        const uint8_t* src = nullptr;      // the image they were made from
+        float corners[2][2][3] = {};       // and the light, LightQuad::c
+        int64_t render = 0;                // the last Render that drew it
+    };
+    static constexpr size_t kLitTileBytes = 64u << 20;
+    std::unordered_map<uint32_t, LitTile> m_litTiles;
+    size_t m_litBytes = 0;
+    int64_t m_renders = 0;
+
     std::unordered_map<uint64_t, Bitmap> m_imageCache;   // raw decoded layers
     // MILESTONE 18: one composited `guibig`/`guismall` icon per (sprite, size).
     std::map<std::string, Bitmap> m_iconCache;
