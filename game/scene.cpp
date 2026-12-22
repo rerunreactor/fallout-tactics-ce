@@ -1290,8 +1290,7 @@ void Scene::FinishedAnimationSequence(LiveEntity& e) {
             e.action = "Opened";
             SetAnimationType(e, "Opened");
             if (e.openWhenAnimDone && e.openedBy >= 0) {
-                m_lootTarget = static_cast<int32_t>(&e - m_entities.data());
-                m_lootActor = e.openedBy;
+                OpenLoot(static_cast<int32_t>(&e - m_entities.data()), e.openedBy);
             }
             e.openWhenAnimDone = false;
             return;
@@ -6945,6 +6944,12 @@ SkillRoll RollSkill(Rng* rng, int32_t chance) {
     r.critical = r.success ? (r.roll <= chance / 10) : (r.roll <= 1 - chance / 10);
     return r;
 }
+
+int32_t SkillWithItems(const LiveEntity& e, int skill) {
+    int32_t v = e.attr.skills[skill];
+    for (const LiveEntity::InvItem& it : e.inventory) v += it.skillBonus[skill];
+    return v;
+}
 }  // namespace
 
 // `Actor::PerformSkillUseCheck @00547e90` plus the target's own
@@ -7095,10 +7100,7 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
 
     // The chance: the actor's own skill, plus every carried item's
     // `Effect/Skills` bonus for it.
-    int32_t chance = a.attr.skills[skillIdx];
-    for (const LiveEntity::InvItem& it : a.inventory) {
-        chance += it.skillBonus[skillIdx];
-    }
+    int32_t chance = SkillWithItems(a, skillIdx);
 
     // ----- LOCKPICK: `Container::ApplySkillToTargetEntity @005ad3f0` --------
     // and `Door::ApplySkillToTargetEntity @005b1c50`, which is the same apart
@@ -7331,35 +7333,14 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
         return true;
     }
 
-    // ----- STEAL: `Actor::AttemptSteal @00559920` ---------------------------
+    // ----- STEAL ------------------------------------------------------------
+    // Using the skill only opens the steal window over the mark
+    // (`Actor::SomethingThinkRelated @0055e500`, through
+    // `WorldHandler::SelectLegalTargetForActionSlot1 @004769b0`).  Taking
+    // something out of it is `AttemptSteal`.
     if (IEq(skill, "steal")) {
-        if (t.inventory.empty()) {
-            say(t.ShownName() + " has nothing to steal.");
-            Logf("%s", msg.c_str());
-            return false;
-        }
-        // The contest is the thief's Steal against the mark's own Steal --
-        // `Actor::ContestedSkillRollMaybe @005709a0` is the two-sided roll the
-        // steal path goes through.  The exact terms of that 108-byte routine
-        // are not legible in the dump, so the CONTEST is a RECONSTRUCTION:
-        // the thief's chance less the mark's Perception times 5.
-        const int32_t contest = chance - t.attr.perception * 5;
-        const SkillRoll r = RollSkill(&m_rng, contest);
-        if (!r.success) {
-            say(a.ShownName() + " was caught stealing.");             // log_stealCaught
-            Logf("%s", msg.c_str());
-            LoseGoodwill(a, t, 5);
-            // The original raises the AI's `caughtThief` query on the mark;
-            // `tookDamage` is the closest thing this port has to that.
-            AiRaiseEvent(target, 0, actor);
-            return false;
-        }
-        LiveEntity::InvItem got = t.inventory.front();
-        t.inventory.erase(t.inventory.begin());
-        AddToInventory(a, got);
-        say(a.ShownName() + " steals " + got.displayName + " from " + t.ShownName() + ".");
-        Logf("%s", msg.c_str());
-        RefreshAmmoReserves();
+        OpenLoot(target, actor, true);
+        a.lootJustOpened = true;
         return true;
     }
 
@@ -8825,9 +8806,16 @@ std::vector<int32_t> Scene::GroundItems() const {
     return out;
 }
 
+void Scene::OpenLoot(int32_t target, int32_t actor, bool steal) {
+    m_lootTarget = target;
+    m_lootActor = actor;
+    m_lootSteal = steal;
+}
+
 void Scene::CloseLoot() {
     m_lootTarget = -1;
     m_lootActor = -1;
+    m_lootSteal = false;
 }
 
 // `HandleActivateOrLootCommand @00549120`.  See the note in scene.h.
@@ -9041,8 +9029,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
         if (t.alwaysOpen) {
             // No animation at all: the loot window goes up immediately.
             t.openedBy = actor;
-            m_lootTarget = target;
-            m_lootActor = actor;
+            OpenLoot(target, actor);
             if (openedLoot != nullptr) *openedLoot = true;
             PlaySoundStem(t, "sound/game/Butn_Std", kChanBlast, "container open");
             return true;
@@ -9077,8 +9064,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
             t.isOpen = true;
             t.activeState = true;
             SetAnimationType(t, "Opened");
-            m_lootTarget = target;
-            m_lootActor = actor;
+            OpenLoot(target, actor);
             if (openedLoot != nullptr) *openedLoot = true;
         }
         return true;
@@ -9086,8 +9072,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
 
     // A corpse.
     if (m_combatMode != 0) a.ap -= static_cast<float>(cost);
-    m_lootTarget = target;
-    m_lootActor = actor;
+    OpenLoot(target, actor);
     if (openedLoot != nullptr) *openedLoot = true;
     return true;
 }
@@ -9368,8 +9353,100 @@ bool Scene::TransferItem(int32_t from, int32_t to, int32_t index, int32_t count,
     return true;
 }
 
+bool Scene::LootTransfer(bool fromTarget, int32_t index, int32_t count, std::string* whyNot) {
+    if (m_lootSteal) {
+        return AttemptSteal(m_lootActor, m_lootTarget, index, count, !fromTarget, whyNot);
+    }
+    return fromTarget ? TransferItem(m_lootTarget, m_lootActor, index, count, whyNot)
+                      : TransferItem(m_lootActor, m_lootTarget, index, count, whyNot);
+}
+
+// `Actor::AttemptSteal @00559920`, behind the two commands the steal window
+// sends (`Actor::ActOnControllerCommand @005747e0`): 0x19 takes an item off
+// the mark, and 0x18, `plant` here, slips them one.  The odds are the same.
+bool Scene::AttemptSteal(int32_t thief, int32_t mark, int32_t index, int32_t count, bool plant,
+                         std::string* whyNot) {
+    auto fail = [&](const std::string& w) {
+        if (whyNot != nullptr) *whyNot = w;
+        return false;
+    };
+    const int32_t n = static_cast<int32_t>(m_entities.size());
+    if (thief < 0 || thief >= n || mark < 0 || mark >= n) return fail("That target is invalid.");
+    LiveEntity& a = m_entities[static_cast<size_t>(thief)];
+    LiveEntity& t = m_entities[static_cast<size_t>(mark)];
+    const LiveEntity& owner = plant ? a : t;
+    if (index < 0 || static_cast<size_t>(index) >= owner.inventory.size()) {
+        return fail("nothing there");
+    }
+    // The command tests the reach, then every item costs what the skill does.
+    if (!CanReachToInteract(a, t)) return fail("Out of range.");                 // log_outOfRange
+    if (m_combatMode != 0) {
+        const float cost = static_cast<float>(ActionTypeCost("steal"));
+        if (!IsTurnActiveFor(thief)) return fail("Cannot perform that action.");
+        if (a.ap < cost) return fail("Not enough action points.");               // log_badAP
+        a.ap -= cost;
+    }
+    if (a.dead || t.dead || !IsLegalTarget(t)) return fail("That target is invalid.");
+
+    // How hard it is.  The mark's perception and own Steal, and unless the
+    // thief has Pickpocket ("you ignore size and facing"), the weight of the
+    // whole stack, at least 0.1 a piece, and 25 more unless the thief is
+    // behind the mark.
+    int32_t hard = static_cast<int32_t>(t.attr.perception * 0.1 * SkillWithItems(t, kSkillSteal));
+    if (a.attr.perks[kPerkPickpocket] == 0) {
+        const LiveEntity::InvItem& item = owner.inventory[static_cast<size_t>(index)];
+        const float pieces = static_cast<float>(std::max(0, item.count));
+        hard = static_cast<int32_t>(static_cast<float>(hard) +
+                                    2.0f * pieces * std::max(0.1f, item.weight));
+        // The mark's heading is its sprite's direction here, as in the
+        // detection rule; the original keeps the vector.
+        const int32_t dirs = t.dirCount > 0 ? t.dirCount : 8;
+        const float heading = 6.2831853f * static_cast<float>(t.direction) /
+                              static_cast<float>(dirs);
+        const float dx = t.wpos[0] - a.wpos[0], dz = t.wpos[2] - a.wpos[2];
+        if (dx * std::sin(heading) + dz * std::cos(heading) <= 0.0f) hard += 25;
+    }
+    if (a.sneaking) hard -= 25;                           // `Actor::IsHidden @00541f40`
+    const bool asleep = t.ai >= 0 && m_ai[static_cast<size_t>(t.ai)].sleeping;
+    if (asleep) {
+        hard -= 100;                                      // or unconscious, which isn't modelled
+    } else if (t.knockedDown) {
+        hard -= 20;                                       // `Actor::HasFallen @00551c00`
+    }
+
+    // `Actor::ContestedSkillRollMaybe @005709a0`: below zero is caught, but
+    // never by someone of the thief's own player.
+    const int32_t odds = std::min(95, SkillWithItems(a, kSkillSteal) - hard);
+    const int32_t left = odds - m_rng.Rand15() % 100;
+    if (left < 0 && a.playerIndex != t.playerIndex) {
+        CloseLoot();
+        if (a.sneaking) {
+            a.sneaking = false;
+            Logf("%s has been detected.", a.ShownName().c_str());                // log_sneakRevealed
+        }
+        // Bluffmaster: a Charisma roll (`Actor::RollAgainstStat @00570ab0`)
+        // talks the mark out of it.
+        const int32_t cha = a.attr.charisma;
+        const bool bluffed =
+            a.attr.perks[kPerkBluffMaster] != 0 &&
+            m_rng.RangeI(0.0f, static_cast<float>(std::max(10, cha + 1))) <= cha;
+        if (!bluffed) {
+            // The original raises the AI's `caughtThief` query on the mark;
+            // `tookDamage` is the closest thing this port has to that.
+            AiRaiseEvent(mark, 0, thief);
+            LoseGoodwill(a, t, 5);
+        }
+        const std::string caught = a.ShownName() + " was caught stealing.";      // log_stealCaught
+        Logf("%s", caught.c_str());
+        return fail(caught);
+    }
+    return plant ? TransferItem(thief, mark, index, count, whyNot)
+                 : TransferItem(mark, thief, index, count, whyNot);
+}
+
 int32_t Scene::TakeAll(int32_t from, int32_t to, std::string* whyNot) {
     if (from < 0 || static_cast<size_t>(from) >= m_entities.size()) return 0;
+    if (m_lootSteal) return 0;   // the steal window has no such button
     int32_t moved = 0;
     // `equipMenu_takeAll`.  It walks the list forward, which is the order every
     // consumer in the dumps walks it in, and stops at the first refusal.

@@ -954,8 +954,7 @@ void RunOrders() {
             // One row of the open loot window's left list into the actor's own.
             const int32_t idx = static_cast<int32_t>(std::atoll(arg.c_str()));
             std::string why;
-            const bool ok = g.scenep->TransferItem(g.scenep->LootTarget(), g.scenep->LootActor(),
-                                                   idx, 0, &why);
+            const bool ok = g.scenep->LootTransfer(true, idx, 0, &why);
             std::printf("frame %lld: loot-take %d: %s\n", (long long)g.frameNo, idx,
                         ok ? "ok" : why.c_str());
         } else if (what == "loot-put") {
@@ -963,8 +962,7 @@ void RunOrders() {
             // swapped.
             const int32_t idx = static_cast<int32_t>(std::atoll(arg.c_str()));
             std::string why;
-            const bool ok = g.scenep->TransferItem(g.scenep->LootActor(), g.scenep->LootTarget(),
-                                                   idx, 0, &why);
+            const bool ok = g.scenep->LootTransfer(false, idx, 0, &why);
             std::printf("frame %lld: loot-put %d: %s\n", (long long)g.frameNo, idx,
                         ok ? "ok" : why.c_str());
         } else if (what == "loot-all") {
@@ -3133,7 +3131,7 @@ void Tick() {
             case UiScreen::Skilldex: gui = "Skilldex"; break;
             case UiScreen::Menu: gui = "Main"; break;
             case UiScreen::MenuOptions: gui = "Options"; break;
-            case UiScreen::Loot: gui = "Loot"; break;
+            case UiScreen::Loot: gui = g.scenep->LootIsSteal() ? "Steal" : "Loot"; break;
             default: gui = ""; break;
         }
         g.scenep->SetOpenGui(gui);

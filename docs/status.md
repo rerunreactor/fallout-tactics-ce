@@ -58,8 +58,9 @@ It was checked against the code. In the source, every approximation is labelled 
 - Attributes, derived stats and skills are computed as the original computes them.
 - Unarmed attacks come from the race table.
 - The levels stored on map actors are applied, with their hit points and the deterministic part of the skill spending.
-- The perks on a character's sheet count. Ten that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk and Hit the Deck.
+- The perks on a character's sheet count. Twelve that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket and Bluff Master.
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
+- Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
 - Looting works for containers, corpses and items on the ground, with the original's reach and weight rules and loot window.
 
 ### Mission scripting
