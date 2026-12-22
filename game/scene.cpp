@@ -1667,6 +1667,18 @@ void Scene::ApplyRenderInterpolation() {
 
 void Scene::Render(int64_t camX, int64_t camY, int32_t W, int32_t H, uint8_t* out,
                    RenderStats* stats) {
+    // Lit tiles that have gone off the screen are only dropped to save memory.
+    if (m_litBytes > kLitTileBytes) {
+        for (auto it = m_litTiles.begin(); it != m_litTiles.end();) {
+            if (it->second.render == m_renders) {
+                ++it;
+                continue;
+            }
+            m_litBytes -= it->second.rgba.size();
+            it = m_litTiles.erase(it);
+        }
+    }
+    ++m_renders;
     ApplyRenderInterpolation();
     const int64_t vx0 = camX, vy0 = camY, vx1 = camX + W, vy1 = camY + H;
     std::memset(out, 0, static_cast<size_t>(W) * H * 4);
@@ -1817,27 +1829,33 @@ void Scene::Render(int64_t camX, int64_t camY, int32_t W, int32_t H, uint8_t* ou
     };
     // Gouraud, mapview/main.cpp:1507-1526.  Only reached for a tile whose four
     // corner colours are not all equal, i.e. one a light actually reaches.
-    auto blitGouraud = [&](const uint8_t* rgba, int32_t w, int32_t h, int64_t dx, int64_t dy,
-                           const LightQuad& q) {
-        const int32_t cx0 = static_cast<int32_t>(std::max<int64_t>(0, -dx));
-        const int32_t cy0 = static_cast<int32_t>(std::max<int64_t>(0, -dy));
-        const int32_t cx1 = static_cast<int32_t>(std::min<int64_t>(w, W - dx));
-        const int32_t cy1 = static_cast<int32_t>(std::min<int64_t>(h, H - dy));
-        for (int32_t row = cy0; row < cy1; ++row) {
-            const uint8_t* src = rgba + (static_cast<size_t>(row) * w + cx0) * 4;
-            uint8_t* dst = out + ((static_cast<size_t>(dy + row) * W) + dx + cx0) * 4;
-            const double SY = static_cast<double>(camY + dy + row);
-            for (int32_t col = cx0; col < cx1; ++col, src += 4, dst += 4) {
-                const uint32_t a = src[3];
-                if (a == 0) {
+    // The shading follows the tile's place in the world, (sx, sy), and never
+    // the camera, so the lit pixels are kept and only worked out again when the
+    // light on the tile changes or its animation moves on.
+    auto litPixels = [&](uint32_t i, const DecodedTile& d, int64_t sx, int64_t sy,
+                         const LightQuad& q) -> const uint8_t* {
+        LitTile& lit = m_litTiles[i];
+        lit.render = m_renders;
+        if (lit.src == d.rgba.data() && std::memcmp(lit.corners, q.c, sizeof(q.c)) == 0) {
+            return lit.rgba.data();
+        }
+        m_litBytes -= lit.rgba.size();
+        lit.rgba = d.rgba;
+        m_litBytes += lit.rgba.size();
+        lit.src = d.rgba.data();
+        std::memcpy(lit.corners, q.c, sizeof(q.c));
+        uint8_t* px = lit.rgba.data();
+        for (int32_t row = 0; row < d.height; ++row) {
+            const double SY = static_cast<double>(sy + row);
+            for (int32_t col = 0; col < d.width; ++col, px += 4) {
+                if (px[3] == 0) {
                     continue;
                 }
-                const double SX = static_cast<double>(camX + dx + col);
+                const double SX = static_cast<double>(sx + col);
                 double u = q.ax * SX + q.bx * SY + q.cx;
                 double v = q.az * SX + q.bz * SY + q.cz;
                 u = u < 0.0 ? 0.0 : (u > 1.0 ? 1.0 : u);
                 v = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
-                uint8_t px[3] = {src[0], src[1], src[2]};
                 DrawTint g;
                 for (int k = 0; k < 3; ++k) {
                     const double a0 = q.c[0][0][k] + (q.c[0][1][k] - q.c[0][0][k]) * v;
@@ -1845,20 +1863,9 @@ void Scene::Render(int64_t camX, int64_t camY, int32_t W, int32_t H, uint8_t* ou
                     g.A[k] = static_cast<float>(m_opt.ambient[k] * (a0 + (a1 - a0) * u));
                 }
                 ApplyPaletteColorAdjustments(g, px);
-                if (a == 255) {
-                    dst[0] = px[0];
-                    dst[1] = px[1];
-                    dst[2] = px[2];
-                    dst[3] = 255;
-                    continue;
-                }
-                const uint32_t ia = 255 - a;
-                dst[0] = static_cast<uint8_t>((px[0] * a + dst[0] * ia) / 255);
-                dst[1] = static_cast<uint8_t>((px[1] * a + dst[1] * ia) / 255);
-                dst[2] = static_cast<uint8_t>((px[2] * a + dst[2] * ia) / 255);
-                dst[3] = static_cast<uint8_t>(a + dst[3] * ia / 255);
             }
         }
+        return lit.rgba.data();
     };
 
     auto buildQuad = [&](const TileInstance& in, int shapeClass, LightQuad* q) {
@@ -1908,7 +1915,7 @@ void Scene::Render(int64_t camX, int64_t camY, int32_t W, int32_t H, uint8_t* ou
                 blitLut(d.rgba.data(), d.width, d.height, dx, dy, *lutFor(A));
             }
         } else {
-            blitGouraud(d.rgba.data(), d.width, d.height, dx, dy, q);
+            blitPlain(litPixels(i, d, camX + dx, camY + dy, q), d.width, d.height, dx, dy);
         }
     };
     auto drawEntity = [&](uint32_t i) {
