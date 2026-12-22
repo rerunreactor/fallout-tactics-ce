@@ -259,6 +259,8 @@ struct LiveEntity {
     int32_t pendingSkillTarget = -1;
     std::string pendingSkill;
     int32_t kills = 0;         // for the "Kills" quantity condition
+    // "XP Reward" (Actor+0xfe9): what killing it is worth, see KillExperience.
+    int32_t xpReward = 0;
     // MILESTONE 12: the campaign carries this between missions.  `Add
     // Experience` (`ActionAddExperience`) credits the PLAYER, not a unit, so
     // the per-member figure is the mission total shared out at the debrief.
@@ -1271,6 +1273,10 @@ private:
     void ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags,
                   float areaMult = 1.0f, bool blast = false);
     void KillEntity(LiveEntity& e, const std::string& damageType, int32_t damage, int32_t hits);
+    // A kill counts for the killer, for the two players' tally, and as
+    // experience for a human player's squad.
+    void CountKill(LiveEntity& killer, const LiveEntity& victim);
+    void GrantKillExperience();
     void SpawnBlood(const LiveEntity& target, int32_t damage);
     float BoxGapDistance(const LiveEntity& a, const LiveEntity& b) const;
     // The raw centre-to-centre distance, which is what the FTSE logger's
@@ -1417,6 +1423,9 @@ private:
     // is over.
     int32_t m_turnStarter = -1;
     int64_t m_round = 0;
+    // Player+0x3f, per human player slot: the experience its kills have earned
+    // and its squad hasn't been given yet.
+    std::map<int32_t, int32_t> m_killExperience;
     std::vector<std::string> m_log;
     std::vector<Decal> m_decals;
     bool m_aiEnabled = true;

@@ -106,6 +106,13 @@ int GrantExperience(Attributes* a, const Attributes& eff, int32_t amount, bool s
     return levels;
 }
 
+int32_t KillExperience(int32_t reward, int level) {
+    constexpr float kPerLevel = 1.18920696f;   // the float at 0x0080c1a4
+    return static_cast<int32_t>(
+        std::pow(static_cast<double>(kPerLevel), static_cast<double>(level - 1)) *
+        static_cast<double>(std::max(1, reward)));
+}
+
 namespace {
 const int32_t kXPLevelValues[15] = {
     0, 1000, 2000, 4000, 7000, 10000, 15000, 20000,

@@ -3142,6 +3142,7 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
     // fallback the art itself provides is `gui/char/no_char.zar`.
     if (const Esh* src = pick("Display Name")) src->GetString("Display Name", &e.displayName);
     if (const Esh* src = pick("Rank")) src->GetString("Rank", &e.rank);
+    if (const Esh* src = pick("XP Reward")) src->GetInt("XP Reward", &e.xpReward);
 
     // Hand1 is the active slot: `Actor::GetIDOfEquippedItemInActiveSlot`
     // returns ct_.slot_equip[handselected], and every shipped actor starts on
@@ -4655,10 +4656,7 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
         // and a wreck counts as the attacker's kill.
         const bool wasLegal = hpBefore > 0;
         VehicleDamaged(target, wasDisabled, attacker.weapon.primaryDamage);
-        if (wasLegal && target.dead) {
-            ++attacker.kills;
-            m_script.CountPlayerKill(attacker.playerIndex, target.playerIndex);
-        }
+        if (wasLegal && target.dead) CountKill(attacker, target);
         return;
     }
 
@@ -4667,11 +4665,8 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
 
     if (target.hp <= 0) {
         KillEntity(target, attacker.weapon.primaryDamage, total, hits);
-        // `Actor::IncrementKillCount` and the XP award; the XP table is in no
-        // dump and no shipped file (NOTES.md 24), so the kill is only logged.
-        ++attacker.kills;
-        m_script.CountPlayerKill(attacker.playerIndex, target.playerIndex);
         Logf("%s is killed by %s", target.label.c_str(), attacker.label.c_str());
+        CountKill(attacker, target);
         return;
     }
 
@@ -4812,6 +4807,42 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
     }
 }
 
+// What `Actor::ApplyAttackResultToEntity @0054b720` and its vehicle twin
+// @00588d90 book once a hit leaves the target dead.  A script's kill comes
+// another way (`ActionKillEntity`) and earns nothing.
+void Scene::CountKill(LiveEntity& killer, const LiveEntity& victim) {
+    ++killer.kills;
+    m_script.CountPlayerKill(killer.playerIndex, victim.playerIndex);
+    // `AwardExperienceForAttackResult @004e0480`.  Only a human player earns
+    // anything, whoever the victim was: in single player nothing asks which
+    // side it was on.  A wrecked vehicle is worth its driver, who is already
+    // out of it by then, so it's worth nothing.
+    if (PlayerSlotSide(killer.playerIndex) != 2 || !victim.isCombatant || victim.isVehicle) return;
+    m_killExperience[killer.playerIndex] +=
+        KillExperience(victim.xpReward, LevelForExperience(victim.attr.experience));
+    // In turn-based play it waits for the end of the fight.
+    if (m_combatMode == 0) GrantKillExperience();
+}
+
+// `ActionPlayerAddExperience_GrantXPToSquadAndLog @004e0640`: everyone in the
+// squad who is still standing gets the whole amount.
+void Scene::GrantKillExperience() {
+    std::map<int32_t, int32_t> earned;
+    earned.swap(m_killExperience);
+    for (const auto& kv : earned) {
+        if (kv.second == 0) continue;
+        for (size_t i = 0; i < m_entities.size(); ++i) {
+            const LiveEntity& e = m_entities[i];
+            if (e.isCombatant && !e.isVehicle && !e.dead && e.playerIndex == kv.first) {
+                GrantExperience(static_cast<int32_t>(i), kv.second);
+            }
+        }
+        m_script.AddKillExperience(kv.second);
+        // `reason.txt`'s log_gainExperience.
+        Logf("Gained %d experience points.", kv.second);
+    }
+}
+
 void Scene::SpawnBlood(const LiveEntity& target, int32_t damage) {
     // `CombatFX::CombatFXBloodSprayRelated @005953b0` picks the sprite by the
     // damage: bloodspurting under 15, bloodspraying to 30, bloodgushing above.
@@ -4917,9 +4948,10 @@ void Scene::SetTurnBased(bool on, int32_t mode, int32_t starter) {
                  m_turnMembers[i].size() > 1 ? " and the squad" : "", m_turnKey[i]);
         }
     } else {
-        // `World::EndCombatAndGrantSquadXP @00506fe0` clears the queue and puts
-        // the mode back to 0.
+        // `World::EndCombatAndGrantSquadXP @00506fe0` clears the queue, puts
+        // the mode back to 0 and grants what the fight's kills earned.
         m_combatMode = 0;
+        GrantKillExperience();
         m_turnStarter = -1;
         m_turnQueue.clear();
         m_turnMembers.clear();
@@ -8063,10 +8095,7 @@ void Scene::VehicleHit(LiveEntity& v, int32_t from, LiveEntity& t) {
         }
         t.aiEngaged = true;
     }
-    if (hpBefore > 0 && t.dead && credit != nullptr && credit != &t) {
-        ++credit->kills;
-        m_script.CountPlayerKill(credit->playerIndex, t.playerIndex);
-    }
+    if (hpBefore > 0 && t.dead && credit != nullptr && credit != &t) CountKill(*credit, t);
 }
 
 // `Vehicle::ApplyVehicleCollisionDamageToEntity @00580830`, over everything
