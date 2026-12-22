@@ -2135,6 +2135,18 @@ bool RestoreMissionSnapshot() {
     return true;
 }
 
+// Where a save that has just been read goes on: in the mission it was made
+// in, or on the world map.
+void ResumeLoadedSave() {
+    // A mission that was running is no part of the campaign just loaded.
+    g.camMission.clear();
+    if (RestoreMissionSnapshot()) {
+        std::printf("campaign: resumed mission %s\n", g.camp.currentMission.c_str());
+        return;
+    }
+    g.camScreen = CampaignScreen::WorldMap;
+}
+
 // MILESTONE 15: the campaign probe.
 //
 // The shell drives this engine through a canvas it cannot read, so a browser
@@ -2452,8 +2464,8 @@ void CampaignClick(int32_t x, int32_t y) {
             } else if (cmd == CampaignUi::kCmdDoLoad &&
                        g.camUi->m_slotSel < static_cast<int>(g.camUi->m_slots.size())) {
                 if (g.camp.LoadSave(g.camUi->m_slots[g.camUi->m_slotSel].path, &e)) {
-                    g.camScreen = CampaignScreen::WorldMap;
                     g.camUi->SetStatus("loaded");
+                    ResumeLoadedSave();
                 } else {
                     g.camUi->SetStatus("load failed: " + e);
                 }
@@ -2743,11 +2755,7 @@ void RunCamScript() {
                 std::fprintf(stderr, "load %s: %s\n", arg.c_str(), e.c_str());
             } else {
                 std::printf("campaign: loaded %s\n", arg.c_str());
-                if (!g.camp.missionBlob.empty() && RestoreMissionSnapshot()) {
-                    std::printf("campaign: resumed mission %s\n", g.camp.currentMission.c_str());
-                } else {
-                    g.camScreen = CampaignScreen::WorldMap;
-                }
+                ResumeLoadedSave();
             }
         } else if (verb == "click") {
             int64_t v[2] = {0, 0};
