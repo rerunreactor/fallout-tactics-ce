@@ -133,6 +133,36 @@ enum OTraitId {
 };
 const char* OTraitName(int index);
 
+// The perks, in the order of the original's table at `PerkTable@0x008a4500`,
+// which is also the order the binary sheet stores their ranks in, after the
+// optional traits.  Its last ten rows have no name.
+enum PerkId {
+    kPerkAwareness = 0, kPerkBonusHtHAttacks, kPerkBonusHtHDamage, kPerkBonusMove,
+    kPerkBonusRangedDamage, kPerkBonusRateofFire, kPerkFasterHealing, kPerkMoreCriticals,
+    kPerkNightVision, kPerkRadResistance, kPerkToughness, kPerkStrongBack,
+    kPerkSharpshooter, kPerkSilentRunning, kPerkSurvivalist, kPerkMasterTrader,
+    kPerkEducated, kPerkHealer, kPerkFortuneFinder, kPerkBetterCriticals, kPerkSlayer,
+    kPerkSniper, kPerkSilentDeath, kPerkActionBoy, kPerkLifegiver, kPerkDodger,
+    kPerkSnakeater, kPerkMrFixit, kPerkMedic, kPerkMasterThief, kPerkHeaveHo,
+    kPerkPickpocket, kPerkGhost, kPerkExplorer, kPerkFlowerChild, kPerkPathfinder,
+    kPerkScout, kPerkMysteriousStranger, kPerkRanger, kPerkQuickPockets, kPerkSwiftLearner,
+    kPerkTag, kPerkMutate, kPerkAdrenalineRush, kPerkCautiousNature, kPerkComprehension,
+    kPerkDemolitionExpert, kPerkGambler, kPerkGainStrength, kPerkGainPerception,
+    kPerkGainEndurance, kPerkGainCharisma, kPerkGainIntelligence, kPerkGainAgility,
+    kPerkGainLuck, kPerkHarmless, kPerkHereandNow, kPerkHthEvade, kPerkLightStep,
+    kPerkLivingAnatomy, kPerkNegotiator, kPerkPackRat, kPerkPyromaniac, kPerkQuickRecovery,
+    kPerkSalesman, kPerkStonewall, kPerkThief, kPerkWeaponHandling, kPerkStuntMan,
+    kPerkCrazyBomber, kPerkRoadWarrior, kPerkGunner, kPerkLeadFoot, kPerkTunnelRat,
+    kPerkBracing, kPerkFlexible, kPerkBendTheRules, kPerkBreakTheRules, kPerkLoner,
+    kPerkTeamPlayer, kPerkLeader, kPerkHitTheDeck, kPerkBoneHead, kPerkBrownNoser,
+    kPerkDieHard, kPerkDrunkenMaster, kPerkStat, kPerkRadChild, kPerkCancerousGrowth,
+    kPerkBonsai, kPerkSteadyArm, kPerkPsychotic, kPerkToughHide, kPerkDeathSense,
+    kPerkBrutishHulk, kPerkTalonOfFear, kPerkHideOfScars, kPerkWayOfTheFruit,
+    kPerkTwitchGamer, kPerkBluffMaster, kPerkDivineFavour,
+    kPerkCount,
+};
+const char* PerkName(int index);
+
 // ---------------------------------------------------------------------------
 // Character sheet.
 // ---------------------------------------------------------------------------
@@ -185,30 +215,10 @@ struct Attributes {
     bool tagged[kSkillCount] = {false};
     bool otrait[kOTraitCount] = {false};
 
-    // The two perks the to-hit and damage paths actually read.
-    int32_t sharpshooter = 0;         // ComputeWeaponAttackHitChance, the range term
-    int32_t bonusRangedDamage = 0;    // Weapon::GetMinDmg @ 005d9930
-    int32_t betterCriticals = 0;      // Trap::ComputeMineDamageToLeg @ 005d1df0
-    int32_t bonusMove = 0;            // Actor::Move @ 0055ba20, the AP divisor
-    int32_t steadyArm = 0;            // Weapon::GetAPCost @ 005da3d0
-    // MILESTONE 18: `perks.silentrunning`, the one perk the RUN rule reads
-    // (every order site tests it before letting a sneaking actor run).  No
-    // shipped Brahmin Wood actor has it; it is read, not invented.
-    int32_t silentRunning = 0;
-    // The four `SumFinalAttributes` reads, plus the one the heal arms read.
-    int32_t adrenalineRush = 0;       // + strength, with doAdrenalineRush
-    int32_t hthEvade = 0;             // + (hthEvade * unarmed) / 8 to AC
-    int32_t dieHard = 0;              // + 10 * dieHard to every resist
-    int32_t healer = 0;               // + 4 * healer hit points, both heal arms
-    // The three the level-up grant reads (`CheckLevelUpAndGiveStatGainIfSo`).
-    int32_t swiftLearner = 0;         // + 5% per rank of every XP award, at least 1
-    int32_t lifegiver = 0;            // + 4 hit points per level
-    int32_t brutishHulk = 0;          // doubles the per-level hit points
-    // The one `ApplyRadiusDamageToTarget @00613230` reads: Hit the Deck halves
-    // the damage a blast does (attributes+0x291, perk 69 of the table at
-    // 0x008a4890; Better Criticals, perk 7, is the +0x199 that
-    // `Trap::ComputeMineDamageToLeg` reads).
-    int32_t hitTheDeck = 0;
+    // Each perk's rank, by `PerkId`.  Most perks did their work when they were
+    // taken, on the numbers above; docs/status.md lists the ones the port's
+    // rules read.
+    int32_t perks[kPerkCount] = {0};
 
     // Derived, computed by Derive().
     int32_t maxHitPoints = 0;

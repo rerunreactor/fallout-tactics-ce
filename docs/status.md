@@ -58,6 +58,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - Attributes, derived stats and skills are computed as the original computes them.
 - Unarmed attacks come from the race table.
 - The levels stored on map actors are applied, with their hit points and the deterministic part of the skill spending.
+- The perks on a character's sheet count. Ten that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk and Hit the Deck.
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Looting works for containers, corpses and items on the ground, with the original's reach and weight rules and loot window.
 
@@ -263,6 +264,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
 | Thrown items landing | A thrown knife, spear, rock, dart or chakram stays in the hand. In the original it leaves the hand as it's thrown, the hand takes another from the pack, and the item lands where it hits (`CombatFX::Vtable467@00597860`). The port can't put an item on the ground yet. |
+| The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from the ten under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
 | Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
 | Random encounter forces | The roll and its spawn list are computed, but the rolled force isn't placed on the encounter map. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |
