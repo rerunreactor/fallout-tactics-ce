@@ -37,8 +37,17 @@ bool ParseInts(const char* s, int n, int64_t* out) {
 }
 
 uint8_t ColourFloatToByte(float f) {
-    const int v = static_cast<int>(std::lround(f * 255.0f));
-    return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+    // std::lround's answer without the library call: this runs three times a
+    // pixel.  The subtraction is exact, so a half still rounds up.
+    const float x = f * 255.0f;
+    if (!(x > 0.0f)) {
+        return 0;
+    }
+    if (x >= 255.0f) {
+        return 255;
+    }
+    const int v = static_cast<int>(x);
+    return static_cast<uint8_t>(v + (x - static_cast<float>(v) >= 0.5f ? 1 : 0));
 }
 
 void ApplyPaletteColorAdjustments(const DrawTint& t, uint8_t* rgb) {
@@ -335,6 +344,10 @@ void BlitRGBA(const BlitTarget& t, const uint8_t* rgba, int32_t width, int32_t h
             if (tx < 0 || tx >= t.w) {
                 continue;
             }
+            const uint32_t a = src[3];
+            if (a == 0) {
+                continue;  // about half of every tile: don't light it first
+            }
             uint8_t px[3] = {src[0], src[1], src[2]};
             if (!identity) {
                 if (quad != nullptr && quad->on) {
@@ -362,10 +375,6 @@ void BlitRGBA(const BlitTarget& t, const uint8_t* rgba, int32_t width, int32_t h
                 }
             }
             const uint8_t s0 = px[0], s1 = px[1], s2 = px[2];
-            const uint32_t a = src[3];
-            if (a == 0) {
-                continue;
-            }
             if (a == 255) {
                 dst[0] = s0;
                 dst[1] = s1;
