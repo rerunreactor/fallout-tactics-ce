@@ -1504,6 +1504,9 @@ void Scene::Update(int64_t deltaMs) {
     m_tickAccumMs -= ticks * kTickMs;
     for (int64_t s = 0; s < ticks; ++s) {
         ++m_ticks;
+        // `World::AdvanceWorldSimulationTimeStep @004fbf50` leaves the game
+        // clock to `EndTurn` in turn-based play.
+        if (m_combatMode == 0) m_gameTimeMs += kTickMs;
         const int64_t realtimeMs = m_ticks * kTickMs;
         for (LiveEntity& e : m_entities) {
             if (e.table == nullptr) {
@@ -1601,6 +1604,7 @@ void Scene::Update(int64_t deltaMs) {
         if (m_scriptEnabled) {
             m_script.Tick(*this);
         }
+        m_script.StepRelations(m_gameTimeMs);
     }
 }
 
@@ -3143,6 +3147,7 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
     if (const Esh* src = pick("Display Name")) src->GetString("Display Name", &e.displayName);
     if (const Esh* src = pick("Rank")) src->GetString("Rank", &e.rank);
     if (const Esh* src = pick("XP Reward")) src->GetInt("XP Reward", &e.xpReward);
+    if (const Esh* src = pick("Always Friend")) src->GetBool("Always Friend", &e.alwaysFriend);
 
     // Hand1 is the active slot: `Actor::GetIDOfEquippedItemInActiveSlot`
     // returns ct_.slot_equip[handselected], and every shipped actor starts on
@@ -3530,13 +3535,14 @@ bool Scene::Hostile(const LiveEntity& a, const LiveEntity& b) const {
     // MILESTONE 10.  `GetFactionRelationValue @00505880` is the whole rule and
     // it is a table lookup: 0 (neutral) when either side is player 0, which is
     // always Scenery; 10 (friend) when both are the same player; the 9x9 signed
-    // alignment matrix at World+0x520 indexed [teamA][teamB] when both players
-    // have a non-zero team; and -10 (hostile) otherwise, which is how a unit
-    // with no team fights everything.  `MissionScript::Relation` is that
-    // function; hostility is a negative relation.
+    // matrix at World+0x571 indexed [teamA][teamB] when both players have a
+    // non-zero team; and -10 (hostile) otherwise, which is how a unit with no
+    // team fights everything.  `MissionScript::Relation` is that function;
+    // hostility is a negative relation.
     //
-    // The matrix comes off the wire straight after the nine `<Team>` records,
-    // and `World::InitWorldTeamsAndDefaults @00505200` shows its shape (the
+    // The matrix starts as the map's own, off the wire straight after the nine
+    // `<Team>` records, and harming someone changes it (`LoseGoodwill`).
+    // `World::InitWorldTeamsAndDefaults @00505200` shows its shape (the
     // identity, 10 on the diagonal).  In Brahmin Wood row 1 (BOS) reads
     // 0 10 3 -10 0 0 2 0 0: friendly to itself, mildly friendly to the
     // Tribals and the Hostages, HOSTILE to the Raiders, neutral to everyone
@@ -3995,7 +4001,7 @@ bool Scene::ReloadWeapon(LiveEntity& e) {
 // <baseAI> record; the squad never has one.  The port has no multiplayer.
 bool Scene::CriticalWaived(const LiveEntity& target) const {
     constexpr int64_t kThreeGameDaysMs = 3LL * 24 * 60 * 60 * 1000;
-    return m_ticks * kTickMs * 3 < kThreeGameDaysMs && target.ai < 0;
+    return m_gameTimeMs * 3 < kThreeGameDaysMs && target.ai < 0;
 }
 
 int32_t Scene::RollHits(int32_t chance, int32_t shots, bool burst, int32_t critBonus,
@@ -4122,6 +4128,8 @@ void Scene::ResolveAttack(LiveEntity& e) {
     }
     // `BroadcastHearCombatEventToNearbyEntities` -- being shot at wakes the AI.
     if (!t.dead) t.aiEngaged = true;
+    // Asked after the hit has landed.
+    if (m_script.Relation(e.playerIndex, t.playerIndex) > 0) LoseGoodwill(e, t, 5);
     // Last, because it replaces the weapon `mode` points into.
     if (mode.destroyOnUse && !e.unarmedHand[0]) UseUpHeldWeapon(e);
 }
@@ -4660,6 +4668,8 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
         return;
     }
 
+    LoseGoodwill(attacker, target, 1);
+
     // `CombatFX::CombatFXBloodSprayRelated @005953b0` is gated on damage > 2.
     if (total > 2) SpawnBlood(target, total);
 
@@ -4813,6 +4823,11 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
 void Scene::CountKill(LiveEntity& killer, const LiveEntity& victim) {
     ++killer.kills;
     m_script.CountPlayerKill(killer.playerIndex, victim.playerIndex);
+    // Killing the one aimed at counts for more than killing a bystander.
+    if (!victim.isVehicle) {
+        const int32_t vi = static_cast<int32_t>(&victim - m_entities.data());
+        LoseGoodwill(killer, victim, killer.attackTarget == vi ? 4 : 2);
+    }
     // `AwardExperienceForAttackResult @004e0480`.  Only a human player earns
     // anything, whoever the victim was: in single player nothing asks which
     // side it was on.  A wrecked vehicle is worth its driver, who is already
@@ -4822,6 +4837,24 @@ void Scene::CountKill(LiveEntity& killer, const LiveEntity& victim) {
         KillExperience(victim.xpReward, LevelForExperience(victim.attr.experience));
     // In turn-based play it waits for the end of the fight.
     if (m_combatMode == 0) GrantKillExperience();
+}
+
+// The callers of `AdjustFactionRelationBetweenPlayers @00502200`, which all
+// ask the same things first.  Only a human player's doing counts, and only a
+// computer player's side takes offence:
+//   1       each attack that hits one of them, hurt or not
+//           (`Actor::ApplyAttackResultToEntity @0054b720`)
+//   2 or 4  a kill (`Actor::EntityWasKilled @0054cc40`)
+//   5       an attack aimed at a friend, hit or miss
+//           (`Actor::ResolveCombatMessageForAttacker @0054dc40`)
+//   5       being caught stealing (`Actor::AttemptSteal @00559920`)
+// Vehicles don't take offence at hits (`Vehicle::ApplyAttackResultToEntity
+// @00588d90` never asks).  `Actor::IsBrainJar @0056c930` looks for the name in
+// the sprite's path; the theft doesn't ask about that.
+void Scene::LoseGoodwill(const LiveEntity& attacker, const LiveEntity& harmed, int32_t by) {
+    if (PlayerSlotSide(attacker.playerIndex) != 2 || PlayerSlotSide(harmed.playerIndex) != 1) return;
+    if (harmed.alwaysFriend || harmed.spritePath.find("BrainJar") != std::string::npos) return;
+    m_script.AdjustRelation(attacker.playerIndex, harmed.playerIndex, by);
 }
 
 // `ActionPlayerAddExperience_GrantXPToSquadAndLog @004e0640`: everyone in the
@@ -5145,10 +5178,8 @@ void Scene::SkipTurnIfNobodyCanAct() {
 // target.  The squad has a SentryAI, not a BaseAI, so it never holds a fight
 // open.
 //
-// Not ported: the function's player tests before the loop, and what it does
-// after. It clears overwatch, and `ActionPlayerAddExperience::
-// ActionPlayerAddExperience_GrantXPToSquadAndLog` grants each player's
-// squad an amount the port doesn't keep (NOTES.md 24).
+// Not ported: the function's player tests before the loop, and clearing
+// overwatch after it.  The experience it grants is `GrantKillExperience`'s.
 bool Scene::FightIsOver() const {
     for (const std::vector<int32_t>& ms : m_turnMembers) {
         for (int32_t m : ms) {
@@ -5186,6 +5217,7 @@ void Scene::EndTurn() {
     if (m_combatMode == 0 || m_turnQueue.empty()) return;
     m_turnDone.clear();
     const size_t n = m_turnQueue.size();
+    m_gameTimeMs += static_cast<int64_t>(k::kRoundSeconds / static_cast<float>(n) * 1000.0f);
     for (size_t step = 0; step < n; ++step) {
         ++m_turnAt;
         if (m_turnAt >= n) break;
@@ -7306,9 +7338,9 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
         if (!r.success) {
             say(a.ShownName() + " was caught stealing.");             // log_stealCaught
             Logf("%s", msg.c_str());
-            // Being caught makes the mark hostile, which is the whole point of
-            // the message; the AI's own `tookDamage` event is the closest
-            // thing this port has to that and is what is raised.
+            LoseGoodwill(a, t, 5);
+            // The original raises the AI's `caughtThief` query on the mark;
+            // `tookDamage` is the closest thing this port has to that.
             AiRaiseEvent(target, 0, actor);
             return false;
         }
@@ -8083,6 +8115,7 @@ void Scene::VehicleHit(LiveEntity& v, int32_t from, LiveEntity& t) {
              d, hpBefore, std::max(0, t.hp));
     }
     LiveEntity* credit = from >= 0 ? &m_entities[static_cast<size_t>(from)] : nullptr;
+    if (!t.isVehicle && credit != nullptr) LoseGoodwill(*credit, t, 1);
     if (t.isVehicle) {
         VehicleDamaged(t, wasDisabled, "normal");
     } else if (t.hp <= 0) {

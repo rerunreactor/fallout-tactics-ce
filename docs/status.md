@@ -48,7 +48,8 @@ It was checked against the code. In the source, every approximation is labelled 
   - the turn queue;
   - hit reactions, deaths and blood;
   - vehicles as targets. The squad and the AI shoot at them, through each vehicle's own armour class, thresholds and resistances. Under a fifth of its hit points a vehicle is disabled and can't be driven. At none it's wrecked, everyone aboard is put out behind it, and the kill counts, so mission 4's "vehicle destroyed" failure can happen. The Repair skill and a tool kit mend a damaged vehicle, but not a wreck, so mission 19's broken tank can be repaired and driven off;
-  - experience from kills. Each is worth the victim's `XP Reward`, more the higher its level, and everyone in the squad who is still standing gets all of it. In turn-based play it's granted when the fight ends.
+  - experience from kills. Each is worth the victim's `XP Reward`, more the higher its level, and everyone in the squad who is still standing gets all of it. In turn-based play it's granted when the fight ends;
+  - making enemies. Whether a computer-controlled side and the squad fight is up to that side's regard for the squad, and harming its people lowers it: by 1 for each attack that hits, 2 more for a kill or 4 for a deliberate one, and 5 for attacking a friend or being caught stealing. A regard above 3 is halved first, so one shot can turn a friend. It drifts back a point every 30 seconds of game time, but a side that began neutral never forgives.
 - Real-time combat works, and so does turn-based combat, individual or squad. When `bos.cfg`'s `game.turnBasedSingle` asks for it, the first attack switches a fight to turn-based play, and the attacker acts first. Turn-based play ends by itself when a death leaves no AI holding a living target.
 - Several of these numbers have been checked against recordings of the original. See [difftest/README.md](../difftest/README.md).
 
@@ -237,7 +238,7 @@ Our writer differs from the original's in these ways:
   - a door's open and locked states, and an Auto Close door's timer;
   - the state of a switch, a science console, an alarm (a broken one included), a light or a container;
   - what was taken from containers and corpses, and items picked up from the ground;
-  - the mission's player kills and reputation, which live in the script state.
+  - the mission's player kills, reputation and changed relations between sides, which live in the script state.
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
 - **The backpack and the squad's experience** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores both to the squad, and the levels follow from the experience.
 - **World-state fields** in `<sgd>` are written as zeros, apart from the clocks and the tick count.

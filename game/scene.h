@@ -261,6 +261,7 @@ struct LiveEntity {
     int32_t kills = 0;         // for the "Kills" quantity condition
     // "XP Reward" (Actor+0xfe9): what killing it is worth, see KillExperience.
     int32_t xpReward = 0;
+    bool alwaysFriend = false;      // "Always Friend", Actor+0xf9c
     // MILESTONE 12: the campaign carries this between missions.  `Add
     // Experience` (`ActionAddExperience`) credits the PLAYER, not a unit, so
     // the per-member figure is the mission total shared out at the debrief.
@@ -1276,6 +1277,8 @@ private:
     // A kill counts for the killer, for the two players' tally, and as
     // experience for a human player's squad.
     void CountKill(LiveEntity& killer, const LiveEntity& victim);
+    // A human's side has harmed `harmed`: its side likes them `by` points less.
+    void LoseGoodwill(const LiveEntity& attacker, const LiveEntity& harmed, int32_t by);
     void GrantKillExperience();
     void SpawnBlood(const LiveEntity& target, int32_t damage);
     float BoxGapDistance(const LiveEntity& a, const LiveEntity& b) const;
@@ -1390,6 +1393,7 @@ private:
 
     int64_t m_nowMs = 0;
     int64_t m_ticks = 0;
+    int64_t m_gameTimeMs = 0;   // World.gametime, World+0x2fb
     int64_t m_tickAccumMs = 0;
     bool m_interpolate = true;      // MILESTONE 14, --no-interp turns it off
     int64_t m_bounds[4] = {0, 0, 0, 0};
