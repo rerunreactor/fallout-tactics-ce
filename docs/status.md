@@ -89,7 +89,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - character selection with the five pregenerated characters;
   - Pip-Boy briefings and debriefs;
   - loading and end screens.
-- On the world map, travel uses the terrain-speed map, and random encounters are rolled.
+- On the world map, the squad travels at the original's speed over the terrain-speed map, and random and special encounters come up at the original's odds. A special encounter becomes a place on the map.
 - The bunker works: recruits, and the quartermaster's issue.
 - The squad carries over between missions.
 
@@ -204,7 +204,8 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 
 | Rule | What we do | Why |
 |---|---|---|
-| Travel speed scale, encounter probability scale | Placeholders: 1.0 and 1.5e-4. | The constants in the original aren't resolved. |
+| How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
+| What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
 | Campaign clock | One game minute per world-map pixel travelled. | Nothing found reads the original's campaign clock. |
 | Fog of war | Clears one tile around the squad. | The reveal function isn't recovered. |
 | Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds. | There's no quartermaster window yet. |
