@@ -359,6 +359,8 @@ public:
     // carries into it; see the `Reputation` quantity.
     void SetCarriedReputation(int32_t r) { m_carriedReputation = r; }
     int32_t Experience() const { return m_experience; }
+    // Experience from kills, for the same total.
+    void AddKillExperience(int32_t amount) { m_experience += amount; }
     bool MissionComplete() const { return m_missionComplete; }
     // MILESTONE 12: `ActionSetMissionState`'s requests, queued for the
     // campaign layer to apply to its own CoreMission vector.  The pair is

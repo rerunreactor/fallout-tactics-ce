@@ -266,6 +266,12 @@ int ApplyStoredLevel(Attributes* a, int npcLevel);
 int GrantExperience(Attributes* a, const Attributes& eff, int32_t amount, bool swiftLearner,
                     int32_t* hpGained);
 
+// What killing an actor is worth in single player,
+// `Actor::XPAndValueRelatedCalc @0057d940`: its "XP Reward", at least 1, times
+// about 2^(1/4) for every level above the first.  `level` is the one its
+// experience gives it (`GetLevelForXPAmount`).
+int32_t KillExperience(int32_t reward, int level);
+
 // `Actor::AutoAllocateLevelUpPoints @005775c0`, which `Actor::Levelup @00577280`
 // runs for any actor with `npclevel > 0`, through
 // `Attributes::SpendSkillPointsOnSkill @0060fb00`.  Only the FIRST of its three

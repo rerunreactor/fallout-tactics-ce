@@ -47,7 +47,8 @@ It was checked against the code. In the source, every approximation is labelled 
   - action-point costs;
   - the turn queue;
   - hit reactions, deaths and blood;
-  - vehicles as targets. The squad and the AI shoot at them, through each vehicle's own armour class, thresholds and resistances. Under a fifth of its hit points a vehicle is disabled and can't be driven. At none it's wrecked, everyone aboard is put out behind it, and the kill counts, so mission 4's "vehicle destroyed" failure can happen. The Repair skill and a tool kit mend a damaged vehicle, but not a wreck, so mission 19's broken tank can be repaired and driven off.
+  - vehicles as targets. The squad and the AI shoot at them, through each vehicle's own armour class, thresholds and resistances. Under a fifth of its hit points a vehicle is disabled and can't be driven. At none it's wrecked, everyone aboard is put out behind it, and the kill counts, so mission 4's "vehicle destroyed" failure can happen. The Repair skill and a tool kit mend a damaged vehicle, but not a wreck, so mission 19's broken tank can be repaired and driven off;
+  - experience from kills. Each is worth the victim's `XP Reward`, more the higher its level, and everyone in the squad who is still standing gets all of it. In turn-based play it's granted when the fight ends.
 - Real-time combat works, and so does turn-based combat, individual or squad. When `bos.cfg`'s `game.turnBasedSingle` asks for it, the first attack switches a fight to turn-based play, and the attacker acts first. Turn-based play ends by itself when a death leaves no AI holding a living target.
 - Several of these numbers have been checked against recordings of the original. See [difftest/README.md](../difftest/README.md).
 
@@ -250,11 +251,11 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 
 | Feature | Notes |
 |---|---|
-| Character creation and modification | Character selection's CREATE and MODIFY buttons only print a message (`WCharacter@00458b40`). |
+| Character creation and modification | Character selection's CREATE and MODIFY buttons only print a message (`WCharacter@00458b40`). The Tough Guy option, which doubles the experience from kills and allows saving only in a bunker, is on the same screen. |
 | Multiplayer | Not part of this port. |
 | Options and credits on the front end | The title menu's entries only print a message. |
 | Movies | Bink isn't decoded. The intro, mission movies and the Play Bink Movie action are skipped. |
-| Overwatch and combat experience | Ending a member's turn doesn't put them on overwatch. When a fight ends, the original grants each player's squad experience (`ActionPlayerAddExperience_GrantXPToSquadAndLog`, from `World::EndCombatAndGrantSquadXP@00506fe0`); the port grants none. Kills don't earn experience either, because no dump or shipped file gives the table. |
+| Overwatch | Ending a member's turn doesn't put them on overwatch. |
 | Vehicle controls | The driver's hand doesn't show the steering wheel, and a rider's INV doesn't open the vehicle's own inventory. A turret faces its target at once rather than turning at its own rate (`VehicleWeapon::TurretMaybeRelated@005d5b60`). |
 | Vehicle damage | A wreck's `...Overlay` sequence, drawn over the explosion, isn't drawn, and a targeted shot can't single out the driver. The repair of a vehicle that names a "Required Repair Object" isn't ported; no shipped vehicle names one. A door or other object a vehicle runs into takes no damage, and nor do the crash and run-over sounds play. |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
