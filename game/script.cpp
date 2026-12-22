@@ -1093,14 +1093,12 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
         // action the original registers.  Every shipped record carries
         // `Filename`, a path under core ("sound/Game/Alarm.wav"), and `Set
         // Unit`, the tag of the object that sounds it -- an alarm box, a gate.
-        // RECONSTRUCTION: `ActionPlayWav::Vtable15@006823a0` isn't recovered,
-        // so it plays at the unit on the generic channel with that channel's
-        // distances, and flat when the tag names nothing.  Two shipped records
-        // name files no archive holds; Play fails quietly on those.
+        // Two shipped records name files no archive holds; Play fails quietly
+        // on those.
         const std::string file = a.Str("Filename");
         const std::string unit = a.Str("Set Unit");
         Logf("play wav: %s on '%s'", file.c_str(), unit.c_str());
-        PlayWav(scene, EntityByTag(scene, unit), file);
+        PlayWav(scene, unit, file);
         return;
     }
 
@@ -1308,8 +1306,7 @@ void MissionScript::RaiseSpeechEvent(const std::string& event) {
 // The mission's own locale directory, which is the `.mis` basename --
 // `Ui::LoadMissionStrings` (ui_screens.cpp) derives the string tables the same
 // way.
-void MissionScript::PlaySpeechLine(Scene& scene, int32_t entity,
-                                   const std::string& key) {
+void MissionScript::PlaySpeechLine(Scene& scene, const std::string& key) {
     Audio* audio = scene.GetAudio();
     if (audio == nullptr || !audio->Enabled() || key.empty()) return;
     std::string base = m_path;
@@ -1319,35 +1316,36 @@ void MissionScript::PlaySpeechLine(Scene& scene, int32_t entity,
     if (dot != std::string::npos) base = base.substr(0, dot);
     SoundRequest r;
     r.file = "locale/missions/" + base + "/" + key + ".mp3";
-    r.entityId = entity;
-    r.channel = kChanSpeech;
+    // Speech has no place in the world, and one line cuts off the last,
+    // whoever speaks (`ResolveAndPlayForcedSpeechForEntity@004fb2b0`).
+    r.source = kSpeechSource;
+    r.channel = kChanVoice;
     r.why = "speech";
-    const std::vector<LiveEntity>& es = scene.Entities();
-    if (entity >= 0 && entity < static_cast<int32_t>(es.size())) {
-        r.positional = true;
-        r.x = es[static_cast<size_t>(entity)].wpos[0];
-        r.y = es[static_cast<size_t>(entity)].wpos[1];
-        r.z = es[static_cast<size_t>(entity)].wpos[2];
-    }
     audio->Play(r);
 }
 
-void MissionScript::PlayWav(Scene& scene, int32_t entity, const std::string& file) {
+void MissionScript::PlayWav(Scene& scene, const std::string& unit, const std::string& file) {
     Audio* audio = scene.GetAudio();
     if (audio == nullptr || !audio->Enabled() || file.empty()) return;
     SoundRequest r;
     r.file = file;
-    r.channel = kChanDefault;
     r.why = "script";
+    // `ActionPlayWav::Vtable15@006823a0`: every unit with the tag sounds it, as
+    // a voice does.  When there is none it plays flat.
+    bool placed = false;
     const std::vector<LiveEntity>& es = scene.Entities();
-    if (entity >= 0 && entity < static_cast<int32_t>(es.size())) {
-        r.entityId = entity;
+    for (size_t i = 0; i < es.size() && !unit.empty(); ++i) {
+        if (es[i].tag != unit) continue;
+        placed = true;
+        r.channel = kChanVoice;
+        r.source = EntitySource(static_cast<int>(i));
         r.positional = true;
-        r.x = es[static_cast<size_t>(entity)].wpos[0];
-        r.y = es[static_cast<size_t>(entity)].wpos[1];
-        r.z = es[static_cast<size_t>(entity)].wpos[2];
+        r.x = es[i].wpos[0];
+        r.y = es[i].wpos[1];
+        r.z = es[i].wpos[2];
+        audio->Play(r);
     }
-    audio->Play(r);
+    if (!placed) audio->Play(r);
 }
 
 void MissionScript::PlaySpeechNode(Scene& scene, int32_t entity, const std::string& node) {
@@ -1370,7 +1368,7 @@ void MissionScript::PlaySpeechNode(Scene& scene, int32_t entity, const std::stri
             // freely on both the stem and the extension, hence the
             // case-insensitive resolve.  Missing audio is normal: only some
             // lines were recorded, and the locale string is the fallback.
-            PlaySpeechLine(scene, entity, s.line[i]);
+            PlaySpeechLine(scene, s.line[i]);
             if (!s.event[i].empty()) RaiseSpeechEvent(s.event[i]);
             break;   // one line per node play; the rest are the random pool
         }

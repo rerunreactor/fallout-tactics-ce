@@ -2838,7 +2838,7 @@ void Scene::SetDoorState(LiveEntity& e, const std::string& state) {
     // state -- the -44 marker sits at frame 0 of Opening / Closing.
     if (state == "Opening" || state == "Closing") {
         PlaySoundStem(e, snd::DoorStem(e.spritePath, state == "Opening"),
-                      kChanDefault, state == "Opening" ? "door-open" : "door-close");
+                      kChanObject, state == "Opening" ? "door-open" : "door-close");
     }
     // AdjustBoundingBoxForOpenDoor runs at the START of Opening and at the end
     // of the animation; the box that matters for pathing is the one at the end,
@@ -2863,7 +2863,7 @@ void Scene::PlayDoorLockSound(const LiveEntity& e, DoorLockSound which) {
         name = power ? "electronicLockPick" : "lockPick";
         break;
     }
-    PlaySoundStem(e, std::string("sound/game/") + name, kChanDefault, "door lock");
+    PlaySoundStem(e, std::string("sound/game/") + name, kChanObject, "door lock");
 }
 
 // How a door opens and closes by itself.
@@ -3975,7 +3975,7 @@ bool Scene::ReloadWeapon(LiveEntity& e) {
     if (e.ap < 0.05f) e.ap = 0.0f;
     Logf("%s reloads %s: %d rounds (%d left in pack), %d AP", e.label.c_str(),
          e.weapon.displayName.c_str(), take, e.ammoReserve, cost);
-    PlaySoundStem(e, snd::ReloadStem(e.weapon.soundType), kChanDefault, "reload");
+    PlaySoundStem(e, snd::ReloadStem(e.weapon.soundType), kChanObject, "reload");
     return true;
 }
 
@@ -4085,7 +4085,7 @@ void Scene::ResolveAttack(LiveEntity& e) {
     // plays the `<type>outofammo` file instead -- the shipped set has one for
     // every sound type.
     if (e.weapon.magazine > 0 && shots == 0) {
-        PlaySoundStem(e, snd::OutOfAmmoStem(e.weapon.soundType), kChanAttack,
+        PlaySoundStem(e, snd::OutOfAmmoStem(e.weapon.soundType), kChanObject,
                       "out-of-ammo");
     } else if (!PlaySoundStem(e, snd::AttackStem(e.weapon.soundType, mode.modeName),
                               kChanAttack, "weapon-fire")) {
@@ -4420,7 +4420,8 @@ void Scene::ResolveBlast(LiveEntity& e, LiveEntity& aim, const HitTerms& terms,
     // ("grenadeExplode", "rocketExplode", ...).  The original plays it from
     // the explosion's CombatFX; the port draws no impact effects yet.
     if (!mode.soundFx.empty() && mode.soundFx != "esbin") {
-        PlaySoundStemAt(impact, "sound/game/" + mode.soundFx, kChanDefault, "explosion");
+        PlaySoundStemAt(impact, "sound/game/" + mode.soundFx, kChanBlast, "explosion",
+                        kEffectSource + (m_effectSounds++ & 0xffff));
     }
     ApplyBlast(e, impact);
 }
@@ -4650,14 +4651,14 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     // own sound, which `ResolveBlast` plays once where it goes off.
     if (!blast) {
         // A vehicle rings as metal.
-        PlaySoundStem(target,
-                      snd::ImpactStem(target.isVehicle ? std::string("Metal")
-                                      : target.armour.valid ? target.armour.itemType
-                                                            : std::string(),
-                                      mode.soundFx, attacker.weapon.primaryDamage,
-                                      attacker.weapon.IsMelee(),
-                                      attacker.weapon.IsUnarmed(), hits > 1),
-                      kChanDefault, "impact");
+        PlaySoundStemAt(target.wpos,
+                        snd::ImpactStem(target.isVehicle ? std::string("Metal")
+                                        : target.armour.valid ? target.armour.itemType
+                                                              : std::string(),
+                                        mode.soundFx, attacker.weapon.primaryDamage,
+                                        attacker.weapon.IsMelee(),
+                                        attacker.weapon.IsUnarmed(), hits > 1),
+                        kChanBlow, "impact");
     }
 
     const char* modeName = mode.modeName.empty() ? "attack" : mode.modeName.c_str();
@@ -4778,9 +4779,10 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
     }
     // The body fall.  The death CRY rides the Death sequence's own -44 marker
     // (Scene::FrameEventSound); this is the thud that goes with it.
-    PlaySoundStem(e, snd::BodyFallStem(e.spritePath,
-                                       e.armour.valid ? e.armour.itemType : std::string()),
-                  kChanDefault, "body-fall");
+    PlaySoundStemAt(e.wpos,
+                    snd::BodyFallStem(e.spritePath,
+                                      e.armour.valid ? e.armour.itemType : std::string()),
+                    kChanBlow, "body-fall");
     e.moving = false;
     e.path.clear();
     e.attackTarget = -1;
@@ -9041,7 +9043,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
             m_lootTarget = target;
             m_lootActor = actor;
             if (openedLoot != nullptr) *openedLoot = true;
-            PlaySoundStem(t, "sound/game/Butn_Std", 2, "container open");
+            PlaySoundStem(t, "sound/game/Butn_Std", kChanBlast, "container open");
             return true;
         }
         if (t.isOpen && t.action == "Opened") {
@@ -9229,7 +9231,7 @@ void Scene::PlaySwitchSound(const LiveEntity& t, bool turningOn) {
     const bool terminal = IEq(t.useSound, "terminalAccess");
     const char* suffix = turningOn ? (terminal ? "Granted" : "Open")
                                    : (terminal ? "Denied" : "Close");
-    PlaySoundStem(t, "sound/game/" + t.useSound + suffix, kChanSpeech, "switch");
+    PlaySoundStem(t, "sound/game/" + t.useSound + suffix, kChanObject, "switch");
 }
 
 // `Alarm::MaybeUseEntity @005aa560`.
@@ -9724,13 +9726,9 @@ void Scene::SetListener(int32_t worldX, int32_t worldZ) {
     m_listener[0] = x;
     m_listener[1] = y;
     m_listener[2] = z;
-    if (m_audio != nullptr) {
-        // `SoundManager::Set3DListenerOrientation @0071e580`.  The listener's
-        // right vector: on this projection screen-x is 2*kIsoHalfWidth*(x - z)
-        // (mapview/iso.h), so world +x and world -z both move a source to the
-        // right, and the normalised right vector is (1, 0, -1)/sqrt(2).
-        m_audio->SetListener(x, y, z, 0.70710678f, -0.70710678f);
-    }
+    // RECONSTRUCTION: the original's height is that of whatever the view was last
+    // put on (World+0x8); this is the floor under the middle of the view.
+    if (m_audio != nullptr) m_audio->SetListener(x, y, z);
 }
 
 bool Scene::PlaySoundStem(const LiveEntity& e, const std::string& stem, int channel,
@@ -9744,7 +9742,7 @@ bool Scene::PlaySoundStem(const LiveEntity& e, const std::string& stem, int chan
     }
     SoundRequest r;
     r.file = pick;
-    r.entityId = static_cast<int32_t>(&e - m_entities.data());
+    r.source = EntitySource(static_cast<int>(&e - m_entities.data()));
     r.positional = true;
     r.x = e.wpos[0];
     r.y = e.wpos[1];
@@ -9755,7 +9753,7 @@ bool Scene::PlaySoundStem(const LiveEntity& e, const std::string& stem, int chan
 }
 
 bool Scene::PlaySoundStemAt(const float pos[3], const std::string& stem, int channel,
-                            const char* why) {
+                            const char* why, int source) {
     if (m_audio == nullptr || !m_audio->Enabled() || stem.empty()) {
         return false;
     }
@@ -9765,6 +9763,7 @@ bool Scene::PlaySoundStemAt(const float pos[3], const std::string& stem, int cha
     }
     SoundRequest r;
     r.file = pick;
+    r.source = source;
     r.positional = true;
     r.x = pos[0];
     r.y = pos[1];
@@ -9806,7 +9805,7 @@ void Scene::FrameEventSound(LiveEntity& e, int opcode) {
                    snd::ArmourTier(e.armour.valid ? e.armour.itemType : std::string()) +
                    "Ladder";
         }
-        PlaySoundStem(e, stem, kChanDefault, "footstep");
+        PlaySoundStem(e, stem, kChanFootstep, "footstep");
         return;
     }
     if (opcode != -44) {
@@ -9821,15 +9820,15 @@ void Scene::FrameEventSound(LiveEntity& e, int opcode) {
         return;
     }
     if (seq.compare(0, 5, "Death") == 0) {
-        PlaySoundStem(e, snd::DeathStem(e.voice, seq.substr(5)), kChanSpeech, "death");
+        PlaySoundStem(e, snd::DeathStem(e.voice, seq.substr(5)), kChanVoice, "death");
     } else if (seq.find("Fallback") != std::string::npos ||
                seq.find("Dodge") != std::string::npos) {
-        PlaySoundStem(e, snd::HitStem(e.voice), kChanSpeech, "hit-reaction");
+        PlaySoundStem(e, snd::HitStem(e.voice), kChanVoice, "hit-reaction");
     } else if (seq.find("GetUp") != std::string::npos) {
-        PlaySoundStem(e, "sound/game/" + e.voice + "GetUp", kChanSpeech, "getup");
+        PlaySoundStem(e, "sound/game/" + e.voice + "GetUp", kChanVoice, "getup");
     } else if (seq.find("Breathe") != std::string::npos ||
                seq.find("Fidget") != std::string::npos) {
-        PlaySoundStem(e, snd::FidgetStem(e.voice), kChanSpeech, "fidget");
+        PlaySoundStem(e, snd::FidgetStem(e.voice), kChanVoice, "fidget");
     }
 }
 
@@ -9843,6 +9842,14 @@ void Scene::UpdateAmbient(int64_t deltaMs) {
     if (m_audio == nullptr || !m_audio->Enabled()) {
         return;
     }
+    // `Actor::Move@0055ba20` and `Vehicle::DoEngineThink@005865e0` take the
+    // sound they are making along with them.
+    m_audio->MoveSources([this](int source, float pos[3]) {
+        const int i = source - EntitySource(0);
+        if (i < 0 || i >= static_cast<int>(m_entities.size())) return false;
+        for (int k = 0; k < 3; ++k) pos[k] = m_entities[static_cast<size_t>(i)].wpos[k];
+        return true;
+    });
     StartMissionMusic();
 
     // The time-of-day phase.  `UpdateWorldZonesTimeAndAmbientSound` computes
@@ -9857,6 +9864,13 @@ void Scene::UpdateAmbient(int64_t deltaMs) {
         if (a.files.empty()) {
             continue;
         }
+        // An entity-free source.
+        const int source = -a.id;
+        // `UpdateFadingSoundVolume@004dca20` sets the sound's own volume again
+        // all the time, and that has no distance in it: a point source is as
+        // loud at its `_maxDist` as it is up close, then stops.  The fades that
+        // function does as a zone comes and goes aren't ported.
+        if (a.started) m_audio->SetSourceVolume(source, a.playVolume);
         // The zone test.  `_zone` names a <world_zone>; the bed is live when
         // the LISTENER is inside it, which is what makes an interior bed fade
         // in as the camera enters the building.
@@ -9911,7 +9925,7 @@ void Scene::UpdateAmbient(int64_t deltaMs) {
 
         SoundRequest r;
         r.file = a.files[static_cast<size_t>(idx)];
-        r.entityId = -1 - a.id;      // a stable, entity-free id
+        r.source = source;
         r.channel = kChanAmbient;
         r.looping = a.looping;
         r.why = "ambient";
@@ -9927,13 +9941,14 @@ void Scene::UpdateAmbient(int64_t deltaMs) {
             r.cutoff = static_cast<float>(a.maxDist);
         }
         // l.1480-1489: `_volumeVar` takes a random bite out of `_volume`.
-        int vol = a.volume;
+        a.playVolume = a.volume;
         if (a.volumeVar > 0.0f) {
             const float f = static_cast<float>(m_audio->NextRandom() % 1000u) / 1000.0f;
-            vol = static_cast<int>(static_cast<float>(a.volume) * (1.0f - f * a.volumeVar));
+            a.playVolume =
+                static_cast<int>(static_cast<float>(a.volume) * (1.0f - f * a.volumeVar));
         }
-        r.baseVolume = vol;
         m_audio->Play(r);
+        m_audio->SetSourceVolume(source, a.playVolume);
         a.started = true;
         if (!a.looping) {
             const int32_t span = a.maxTime > a.minTime ? a.maxTime - a.minTime : 0;

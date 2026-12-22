@@ -243,6 +243,7 @@ struct AmbientSound {
     int64_t nextMs = 0;
     int32_t lastFile = -1;
     bool started = false;
+    int32_t playVolume = 100;     // +0x51: this playing's share of `_volume`
 };
 
 struct MinimapObj {
@@ -297,9 +298,9 @@ public:
     // "Speech Occured" triggers fire on the event, not on the timer.
     void PlaySpeechNode(Scene& scene, int32_t entity, const std::string& node);
     // MILESTONE 13: `locale/missions/<mission>/<line key>.mp3`.
-    void PlaySpeechLine(Scene& scene, int32_t entity, const std::string& key);
-    // Play Wav: `file` at `entity`, or flat when `entity` is -1.
-    void PlayWav(Scene& scene, int32_t entity, const std::string& file);
+    void PlaySpeechLine(Scene& scene, const std::string& key);
+    // Play Wav: `file` at every entity tagged `unit`, or flat when there is none.
+    void PlayWav(Scene& scene, const std::string& unit, const std::string& file);
 
     // --- what Load parsed -------------------------------------------------
     const std::vector<Trigger>& Triggers() const { return m_triggers; }

@@ -137,7 +137,7 @@ We use it to make small test fixtures and smaller downloads for the web build.
   - fonts (PNG strips) and the style file;
   - the game bar, inventory, character sheet, Pip-Boy, skilldex, menu and loot window;
   - cursors, tooltips and the message list.
-- **`audio.h`, `audio.cpp`, `audio_names.h`, `audio_names.cpp`**: sound. The mixer (SDL2 audio) handles distance rolloff, pan, voice limits, volume buses, ambient zones and music. The other two files hold the rules for which sound file an event plays.
+- **`audio.h`, `audio.cpp`, `audio_names.h`, `audio_names.cpp`**: sound. The mixer (SDL2 audio) handles distances, pan, the limits on what plays at once, the volume settings and music. The other two files hold the rules for which sound file an event plays.
 - **`hudfont.h`**: a 5×7 debug font for the `--hud` overlay. It isn't the game's font.
 
 ## From .bos archives to pixels

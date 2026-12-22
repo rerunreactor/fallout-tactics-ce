@@ -1,10 +1,17 @@
 // audio.cpp -- milestone 13.  See audio.h and NOTES.md section 69.
 //
 // Everything the original did through Miles is here: the sound cache
-// (`SoundCache`, `SoundProxy::OpenSoundFile @00756d70`), the per-channel voice
-// pool (`SoundManager::PlaySoundSampleWithPriority @0071d550`), the distance
-// rolloff and pan (`SoundManager::UpdateSound3DPositionsAndVolumes @0071c9e0`),
-// and the music stream (`OpenAndStartMusicStream @0071be10`).
+// (`SoundCache`, `SoundProxy::OpenSoundFile @00756d70`), the two sets of samples
+// (`SoundManager::PlaySoundSampleWithPriority @0071d550` for flat sounds and
+// stereo files, `Play3DSoundSample @0071d7d0` for mono files with a place in the
+// world), the pass that follows them
+// (`UpdateSound3DPositionsAndVolumes @0071c9e0`), and the music stream
+// (`OpenAndStartMusicStream @0071be10`).
+//
+// Two libraries of Miles' take part, and their sums are here too: `Mss32.dll`
+// mixes the samples, and `miles/Mssfast.m3d`, the positional provider `bos.cfg`
+// ships with, turns a sample's place into a volume and a pan.  Their functions
+// have no names, so they are cited by address, as `Mss32.dll:21113f70`.
 
 #include "audio.h"
 
@@ -217,36 +224,65 @@ bool ReadFile(const std::string& path, std::vector<uint8_t>* out) {
     return ft::ReadWholeFile(path, out, &err);
 }
 
-// The three-per-channel cap of `PlaySoundSampleWithPriority` (`SoundManager::PlaySoundSampleWithPriority@0071d550`
-// l.4331: `if (2 < iVar8) ...`) and of `Play3DSoundSample` (l.4472).
+// Three sounds to a channel: `PlaySoundSampleWithPriority@0071d550` and
+// `Play3DSoundSample@0071d7d0` both have it.
 constexpr int kMaxPerChannel = 3;
-constexpr int kVoiceCount = 24;
+// `InitMilesSoundDrivers@0071afb0` and `InitSound3DProvider@0071e370`.
+constexpr int kPlainSamples = 15;
+constexpr int kSpatialSamples = 15;
 
-// `SoundManager::PlaySound` reads the channel's default (min, max) distance out
-// of a table for every channel except 0 and 5, which carry their own
-// (`SoundManager::PlaySound@0071cfd0`).  The table is data the dumps do not contain.
-// The units are the ones the ambient records use, which is the only place the
-// shipped data states a distance: METRES, `_minDist` 5 and `_maxDist` 25 for a
-// zone bed, 2..5 for a point source (script.h's AmbientSound).  These are a
-// reconstruction on the same scale -- a rifle carries much further than a tent
-// flap.  RECONSTRUCTION -- see NOTES.md 69.3.
+// The channels' distances, in metres, at 0x008b0fc0: full volume up to `ref`,
+// nothing past `cutoff`.  `PlaySound@0071cfd0` reads them for every channel but
+// 0 and 5, which use the caller's.
 struct ChannelDistance {
     float ref, cutoff;
 };
 constexpr ChannelDistance kChannelDistance[kChannelCount] = {
-    {6, 40},       // 0: generic, when the caller passes nothing
-    {0, 0},        // 1: music, non-positional
-    {6, 40},       // 2: unused by any dump
-    {10, 60},      // 3: attack
-    {6, 40},       // 4: unused
-    {0, 0},        // 5: ambient, carries its own
-    {20, 120},     // 6: speech -- a line is meant to be heard, so it carries
-    {6, 40},       // 7: unused
+    {0, 0},    // flat
+    {7, 20},   // voice
+    {15, 70},  // blast
+    {15, 50},  // attack
+    {7, 50},   // blow
+    {0, 0},    // ambient
+    {7, 20},   // object
+    {24, 60},  // engine
+    {5, 20},   // footstep
 };
+
+// What the provider gives a sample nobody set distances for
+// (`Mssfast.m3d:22603100`).
+constexpr float kDefaultRef = 1.0f, kDefaultCutoff = 200.0f;
+
+// `UpdateViewportFocusAndClipRegions@0065b3b0` puts the listener five metres
+// back from the point the view is centred on, along the camera's line of sight.
+constexpr float kListenerBack = 5.0f;
+constexpr float kInvSqrt3 = 0.57735026f;
+
+// A pass over the sources happens when the view moves, and once a second
+// (`SoundManager::UpdatePauseMenuMusicState@0071c1e0`).
+constexpr int64_t kPassMs = 1000;
+
+constexpr int kPanMiddle = 64;
+
+// What Miles makes of a sample's volume and pan (`Mss32.dll:21113f70`).  Its
+// volumes run to 127, but the game hands it its own 0..100 unscaled, for the
+// sample and for the master, so nothing plays louder than 78/128.  The pan
+// leaves the near side alone and fades the far one.
+void SampleGains(int volume, int pan, int master, float* left, float* right) {
+    const int v = std::max(0, std::min(127, volume)) * master / 127;
+    auto side = [v](int p) {
+        const int gain = (p < 63 ? p * 2 : 128) * v / 8;
+        return static_cast<float>(gain >= 0x7f0 ? 0x7ff : gain) / 2048.0f;
+    };
+    *left = side(127 - pan);
+    *right = side(pan);
+}
+
+int Percent(int v) { return std::max(0, std::min(100, v)); }
 
 }  // namespace
 
-Audio::Audio() { m_voices.resize(kVoiceCount); }
+Audio::Audio() : m_plain(kPlainSamples), m_spatial(kSpatialSamples) {}
 Audio::~Audio() { Shutdown(); }
 
 uint32_t Audio::NextRandom() {
@@ -375,7 +411,7 @@ void Audio::LoadConfig(const std::string& path) {
         }
         const std::string key = line.substr(k0 + 1, k1 - k0 - 1);
         const std::string val = line.substr(v0 + 1, v1 - v0 - 1);
-        const int n = std::atoi(val.c_str());
+        const int n = Percent(std::atoi(val.c_str()));
         if (key == "sound.masterVolume") {
             m_vol.master = n;
         } else if (key == "sound.musicVolume") {
@@ -502,14 +538,6 @@ std::shared_ptr<AudioClip> Audio::LoadClip(const std::string& absPath) {
     if (m_cacheBytes > kCacheBudget) {
         for (auto it = m_cache.begin(); it != m_cache.end();) {
             bool live = it->second == clip || it->second == m_music.clip;
-            if (!live && it->second) {
-                for (const Voice& v : m_voices) {
-                    if (v.active && v.clip == it->second) {
-                        live = true;
-                        break;
-                    }
-                }
-            }
             if (!live && it->second && it->second.use_count() <= 1) {
                 m_cacheBytes -= it->second->pcm.size() * sizeof(int16_t);
                 it = m_cache.erase(it);
@@ -521,71 +549,198 @@ std::shared_ptr<AudioClip> Audio::LoadClip(const std::string& absPath) {
     return clip;
 }
 
-void Audio::SetListener(float x, float y, float z, float rightX, float rightZ) {
-    m_lx = x;
-    m_ly = y;
-    m_lz = z;
-    const float len = std::sqrt(rightX * rightX + rightZ * rightZ);
-    if (len > 1e-6f) {
-        m_rx = rightX / len;
-        m_rz = rightZ / len;
+// --- where a sound is, and how loud that makes it ---------------------------
+
+void Audio::SetListener(float x, float y, float z) {
+    // The camera looks along (1, -1, 1).
+    const float back = kListenerBack * kInvSqrt3;
+    const float lx = x - back, ly = y + back, lz = z - back;
+    if (lx != m_lx || ly != m_ly || lz != m_lz) {
+        m_lx = lx;
+        m_ly = ly;
+        m_lz = lz;
+        m_listenerMoved = true;
     }
 }
 
-int Audio::BusVolume(int channel) const {
-    // `PlaySound` takes the sfx bus at this+0x41, or the music bus at
-    // this+0x3d when the channel is 1.  Speech is channel 6 and
-    // rides SoundManager+0x45, the fourth bus bos.cfg names.
-    int bus = m_vol.sfx;
-    if (channel == kChanMusic) {
-        bus = m_vol.music;
-    } else if (channel == kChanSpeech) {
-        bus = m_vol.speech;
-    }
-    // `PlaySoundSampleWithPriority`: `vol = perSound * bus * 0.01`
-    // (`SoundManager::PlaySoundSampleWithPriority@0071d550`).  The master bus multiplies again.
-    return bus * m_vol.master / 100;
+float Audio::DistanceTo(float x, float y, float z) const {
+    const float dx = x - m_lx, dy = y - m_ly, dz = z - m_lz;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-void Audio::ApplyDistance(Voice& v) {
-    if (!v.positional) {
-        v.volume = v.baseVolume;
-        v.pan = 0;
+int Audio::ChannelVolume(int channel) const {
+    // `PlaySound@0071cfd0`: SoundManager+0x3d for channel 1, +0x41 for the
+    // rest.  The master is Miles' own (see SampleGains), and music isn't a
+    // channel at all.
+    return channel == kChanVoice ? m_vol.speech : m_vol.sfx;
+}
+
+// `Mssfast.m3d:22601b90`, which the provider runs whenever a sample or the
+// listener moves.  A plain sample is heard as the game set it.
+void Audio::UpdateLevel(Sample& s, bool spatial) const {
+    if (!spatial) {
+        s.level = s.volume;
         return;
     }
-    const float dx = v.x - m_lx, dy = v.y - m_ly, dz = v.z - m_lz;
+    const float dx = s.x - m_lx, dy = s.y - m_ly, dz = s.z - m_lz;
     const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-    // `UpdateSound3DPositionsAndVolumes` l.3843-3855: when the source is
-    // farther than the reference distance the volume is scaled by ref/dist,
-    // otherwise it is the base volume; that is `PlaySound`'s own rule too
-    // (l.4128-4131), with `volume` being the reference distance, not a gain.
-    if (v.refDist > 0 && v.refDist <= d && d > 0) {
-        v.volume = (int)std::lround((v.refDist / d) * (float)v.baseVolume);
-    } else {
-        v.volume = v.baseVolume;
+    if (d > s.cutoff) {
+        s.level = 0;
+        return;
     }
-    // l.3776: `pan = dot(unit(source - listener), R) * S + C`, R being the
-    // listener's basis vector built at l.3760.  R's components are runtime
-    // globals the dumps do not carry, so `R` here is the camera's world-space
-    // screen-right vector and the pan is the raw dot product in -1..+1.
-    // RECONSTRUCTION -- NOTES.md 69.3.
-    if (d > 1e-3f) {
-        v.pan = std::max(-1.0f, std::min(1.0f, (dx / d) * m_rx + (dz / d) * m_rz));
-    } else {
-        v.pan = 0;
+    // Six decibels for every doubling of the distance.
+    float v = static_cast<float>(s.volume);
+    const float ref = std::max(s.refDist, 0.0001f);
+    if (d >= ref) v *= std::pow(10.0f, -0.3f * std::log2(d / ref));
+    s.level = std::max(0, std::min(127, static_cast<int>(std::lround(v))));
+    // Behind the listener, which faces (1, -1, 1).
+    if (dx - dy + dz < 0) s.level = s.level * 71 / 100;
+    if (d <= 0.0001f) {
+        s.pan = kPanMiddle;
+        return;
     }
-    // l.4132-4137: past the cutoff a one-shot is dropped and a loop goes silent.
-    if (v.cutoff > 0 && d > v.cutoff) {
-        if (v.looping) {
-            v.volume = 0;
-        } else {
-            v.active = false;
+    // The pan goes with the angle to the listener's right, (2, 0, -2)/3: the
+    // game gives Miles an "up" that isn't square to the way it faces, and the
+    // cross product comes out short, so a sound is never all on one side.  Miles
+    // looks the angle up in a table with 1024 steps to the unit.
+    const float side = (dx - dz) / d * (2.0f / 3.0f);
+    const double angle = std::acos(std::lround((side + 1.0f) * 1024.0f) / 1024.0 - 1.0);
+    s.pan = std::max(0, std::min(127, 127 - static_cast<int>(std::ceil(127.0 * angle / M_PI))));
+}
+
+// --- what plays -------------------------------------------------------------
+
+bool Audio::Playing(const Source& s) {
+    return s.sample != nullptr && s.sample->active && s.sample->serial == s.serial;
+}
+
+void Audio::StopSample(Source& s) {
+    if (Playing(s)) s.sample->active = false;
+    s.sample = nullptr;
+}
+
+Audio::Source* Audio::FindSource(int id) {
+    if (id == kNoSource) return nullptr;
+    for (Source& s : m_sources) {
+        if (s.id == id) return &s;
+    }
+    return nullptr;
+}
+
+void Audio::StartSample(Sample& slot, Source& s, int volume) {
+    slot = Sample();
+    slot.clip = s.clip;
+    slot.active = true;
+    slot.looping = s.looping;
+    slot.channel = s.channel;
+    slot.serial = ++m_serial;
+    slot.volume = volume;
+    slot.level = volume;
+    s.sample = &slot;
+    s.serial = slot.serial;
+}
+
+// `PlaySoundSampleWithPriority@0071d550`.
+bool Audio::StartPlain(Source& s) {
+    // The volume `PlaySound` worked out goes through the channel's once more,
+    // so with the effects at 50 a sound with an owner starts at 25.  The next
+    // pass puts a sound with a place right; a flat one stays quiet.
+    const int volume = (s.id == kNoSource ? 100 : s.volume) * ChannelVolume(s.channel) / 100;
+    if (volume == 0) return false;
+    int live = 0;
+    Sample* quietest = nullptr;
+    for (Sample& slot : m_plain) {
+        if (slot.active) {
+            if (slot.channel == s.channel) {
+                ++live;
+                if (quietest == nullptr || slot.volume < quietest->volume) quietest = &slot;
+            }
+            if (live < kMaxPerChannel) continue;
+            // "Too many sounds playing and this one has a low priority"
+            if (s.channel == kChanAmbient || s.id == kNoSource || volume < quietest->volume) {
+                return false;
+            }
+            StartSample(*quietest, s, volume);
+            return true;
+        }
+        StartSample(slot, s, volume);
+        return true;
+    }
+    return false;
+}
+
+// `Play3DSoundSample@0071d7d0`.
+bool Audio::StartSpatial(Source& s) {
+    const bool owned = s.id != kNoSource;
+    if (owned && s.volume == 0) return false;   // out of range: the pass starts it
+    // A sound with an owner is handed over at the volume `PlaySound` gave it,
+    // which has the distance in it, and the provider then takes the distance
+    // off again: such a sound falls off with the square.  A voice is handed
+    // over at full volume.  So is a sound with no owner, but its slot never
+    // gets the channel's distances and keeps the provider's.
+    const int volume = s.channel == kChanVoice ? ChannelVolume(s.channel)
+                       : owned                 ? s.volume
+                                               : ChannelVolume(s.channel);
+    auto start = [&](Sample& slot) {
+        StartSample(slot, s, volume);
+        slot.refDist = owned ? s.refDist : kDefaultRef;
+        slot.cutoff = owned ? s.cutoff : kDefaultCutoff;
+        slot.x = s.x;
+        slot.y = s.y;
+        slot.z = s.z;
+        UpdateLevel(slot, true);
+        return true;
+    };
+    int live = 0;
+    Sample* farthest = nullptr;
+    for (Sample& slot : m_spatial) {
+        if (!slot.active) return start(slot);
+        if (slot.channel == s.channel) {
+            ++live;
+            if (farthest == nullptr || DistanceTo(slot.x, slot.y, slot.z) >
+                                           DistanceTo(farthest->x, farthest->y, farthest->z)) {
+                farthest = &slot;
+            }
+        }
+        if (live >= kMaxPerChannel) {
+            // The original means to compare the new sound's distance too, but
+            // compares the third one's.
+            return owned && start(*farthest);
         }
     }
+    return StartPlain(s);   // "No 3d sound samples available"
+}
+
+bool Audio::StartSource(Source& s) {
+    // `SoundProxy::OpenSoundFile@00756d70` notes whether a file is stereo;
+    // Miles only places mono ones.
+    const bool spatial = s.positional && s.clip->channels == 1;
+    if (!(spatial ? StartSpatial(s) : StartPlain(s))) return false;
+    LogStart(s);
+    return true;
+}
+
+void Audio::LogStart(const Source& s) {
+    if (!m_log) return;
+    LogEntry e;
+    e.tick = m_tick;
+    e.file = s.file;
+    e.volume = s.sample != nullptr ? s.sample->level : 0;
+    e.pan = s.sample != nullptr ? s.sample->pan : kPanMiddle;
+    e.dist = s.positional ? DistanceTo(s.x, s.y, s.z) : 0.0f;
+    e.channel = s.channel;
+    e.why = s.why;
+    m_logEntries.push_back(e);
+    char at[48] = "flat";
+    if (s.positional) std::snprintf(at, sizeof at, "at %.1f,%.1f,%.1f", s.x, s.y, s.z);
+    std::printf("audio %6lld  %-44s vol=%3d pan=%3d dist=%5.1f ch=%d  %s  %s%s\n",
+                static_cast<long long>(m_tick), s.file.c_str(), e.volume, e.pan, e.dist,
+                s.channel, at, s.why,
+                s.sample == nullptr ? " (waiting: out of range)" : s.looping ? " (loop)" : "");
 }
 
 bool Audio::Play(const SoundRequest& req) {
-    if (!m_enabled || req.file.empty()) {
+    if (!m_enabled || req.file.empty() || req.channel < 0 || req.channel >= kChannelCount) {
         return false;
     }
     const std::string abs = Resolve(req.file);
@@ -598,132 +753,157 @@ bool Audio::Play(const SoundRequest& req) {
         }
         return false;
     }
-    auto clip = LoadClip(abs);
-    if (!clip) {
+    Source s;
+    s.clip = LoadClip(abs);
+    if (!s.clip) {
         if (m_log) {
             std::fprintf(stderr, "audio: could not decode %s\n", abs.c_str());
         }
         return false;
     }
-
-    if (m_deviceOpen) {
-        SDL_LockAudioDevice(m_devId);
-    }
-    // `PlaySoundSampleWithPriority`: count the channel's live samples, and
-    // above three either refuse (channel 5) or evict the quietest.
-    int live = 0, evict = -1, free = -1;
-    for (size_t i = 0; i < m_voices.size(); ++i) {
-        Voice& v = m_voices[i];
-        if (!v.active) {
-            if (free < 0) {
-                free = (int)i;
+    s.id = req.source;
+    s.file = req.file;
+    s.why = req.why;
+    s.channel = req.channel;
+    s.looping = req.looping && req.source != kNoSource;
+    s.baseVolume = ChannelVolume(req.channel);
+    s.volume = s.baseVolume;
+    if (req.positional) {
+        const bool own = req.channel == kChanFlat || req.channel == kChanAmbient;
+        s.positional = true;
+        s.x = req.x;
+        s.y = req.y;
+        s.z = req.z;
+        s.refDist = own ? req.refDist : kChannelDistance[req.channel].ref;
+        s.cutoff = own ? req.cutoff : kChannelDistance[req.channel].cutoff;
+        const float d = DistanceTo(s.x, s.y, s.z);
+        if (d > s.cutoff) {
+            if (!s.looping) {
+                if (m_log) {
+                    std::fprintf(stderr, "audio: DROPPED (%.1f > cutoff %.1f) %s (%s) "
+                                         "at %.1f,%.1f,%.1f  listener %.1f,%.1f,%.1f\n",
+                                 d, s.cutoff, req.file.c_str(), req.why, req.x, req.y, req.z,
+                                 m_lx, m_ly, m_lz);
+                }
+                return false;
             }
-            continue;
+            s.volume = 0;
+        } else if (d > s.refDist) {
+            s.volume = static_cast<int>(s.refDist / d * static_cast<float>(s.baseVolume));
         }
-        if (v.channel == req.channel) {
-            ++live;
-            if (evict < 0 || v.volume < m_voices[(size_t)evict].volume) {
-                evict = (int)i;
-            }
-        }
-    }
-    int slot = free;
-    if (live >= kMaxPerChannel) {
-        if (req.channel == kChanAmbient || evict < 0) {
-            if (m_deviceOpen) {
-                SDL_UnlockAudioDevice(m_devId);
-            }
-            return false;  // "Too many sounds playing..."
-        }
-        slot = evict;
-    }
-    if (slot < 0) {
-        if (m_deviceOpen) {
-            SDL_UnlockAudioDevice(m_devId);
-        }
-        return false;
     }
 
-    Voice& v = m_voices[(size_t)slot];
-    v = Voice();
-    v.clip = clip;
-    v.active = true;
-    v.looping = req.looping;
-    v.channel = req.channel;
-    v.entityId = req.entityId;
-    v.positional = req.positional;
-    v.x = req.x;
-    v.y = req.y;
-    v.z = req.z;
-    v.refDist = req.refDist;
-    v.cutoff = req.cutoff;
-    if (v.positional && v.refDist <= 0 && req.channel < kChannelCount) {
-        v.refDist = kChannelDistance[req.channel].ref;
-        v.cutoff = kChannelDistance[req.channel].cutoff;
-    }
-    v.baseVolume = req.baseVolume >= 0 ? req.baseVolume * BusVolume(req.channel) / 100
-                                       : BusVolume(req.channel);
-    v.file = req.file;
-    ApplyDistance(v);
-    const bool started = v.active;
-    const int volume = v.volume;
-    const float pan = v.pan;
-    const float dist = v.positional
-                           ? std::sqrt((v.x - m_lx) * (v.x - m_lx) +
-                                       (v.y - m_ly) * (v.y - m_ly) +
-                                       (v.z - m_lz) * (v.z - m_lz))
-                           : 0.0f;
-    if (m_deviceOpen) {
-        SDL_UnlockAudioDevice(m_devId);
-    }
-    if (!started) {
-        if (m_log) {
-            std::fprintf(stderr,
-                         "audio: DROPPED (%.1f > cutoff %.1f) %s (%s) src(%.1f,%.1f,%.1f) lis(%.1f,%.1f,%.1f)\n",
-                         dist, req.cutoff > 0 ? req.cutoff : kChannelDistance[req.channel].cutoff,
-                         req.file.c_str(), req.why, req.x, req.y, req.z, m_lx, m_ly, m_lz);
+    if (m_deviceOpen) SDL_LockAudioDevice(m_devId);
+    Source* record = &s;
+    if (s.id != kNoSource) {
+        record = FindSource(s.id);
+        if (record != nullptr) {
+            StopSample(*record);
+            *record = s;
+        } else {
+            m_sources.push_back(s);
+            record = &m_sources.back();
         }
-        return false;   // out of range, and not a loop
     }
-    if (m_log) {
-        LogEntry e;
-        e.tick = m_tick;
-        e.file = req.file;
-        e.volume = volume;
-        e.pan = pan;
-        e.dist = dist;
-        e.channel = req.channel;
-        e.why = req.why;
-        m_logEntries.push_back(e);
-        std::printf("audio %6lld  %-44s vol=%3d pan=%+0.2f dist=%7.1f ch=%d  %s\n",
-                    (long long)m_tick, req.file.c_str(), volume, pan, dist,
-                    req.channel, req.why);
+    bool ok = StartSource(*record);
+    if (!ok && record->looping && record->volume == 0) {
+        LogStart(*record);
+        ok = true;
+    } else if (!ok && m_log) {
+        std::fprintf(stderr, "audio: REFUSED (channel %d is full) %s (%s)\n", req.channel,
+                     req.file.c_str(), req.why);
     }
-    return true;
+    if (m_deviceOpen) SDL_UnlockAudioDevice(m_devId);
+    return ok;
 }
 
 bool Audio::PlayUi(const std::string& file, const char* why) {
     SoundRequest r;
     r.file = file;
-    r.channel = kChanDefault;
+    r.channel = kChanFlat;
     r.why = why;
     return Play(r);
 }
 
-void Audio::StopEntity(int entityId) {
-    if (!m_enabled) {
-        return;
-    }
-    if (m_deviceOpen) {
-        SDL_LockAudioDevice(m_devId);
-    }
-    for (Voice& v : m_voices) {
-        if (v.active && v.entityId == entityId) {
-            v.active = false;
+void Audio::SetSourceVolume(int source, int percent) {
+    Source* s = FindSource(source);
+    if (s == nullptr) return;
+    if (m_deviceOpen) SDL_LockAudioDevice(m_devId);
+    s->volume = percent * ChannelVolume(s->channel) / 100;
+    s->held = true;
+    if (Playing(*s)) s->sample->volume = s->volume;
+    if (m_deviceOpen) SDL_UnlockAudioDevice(m_devId);
+}
+
+void Audio::MoveSources(const std::function<bool(int source, float pos[3])>& where) {
+    if (m_deviceOpen) SDL_LockAudioDevice(m_devId);
+    for (Source& s : m_sources) {
+        float p[3];
+        if (!s.positional || !where(s.id, p)) continue;
+        s.x = p[0];
+        s.y = p[1];
+        s.z = p[2];
+        if (Playing(s)) {
+            s.sample->x = s.x;
+            s.sample->y = s.y;
+            s.sample->z = s.z;
         }
     }
-    if (m_deviceOpen) {
-        SDL_UnlockAudioDevice(m_devId);
+    if (m_deviceOpen) SDL_UnlockAudioDevice(m_devId);
+}
+
+void Audio::StopAll() {
+    if (m_deviceOpen) SDL_LockAudioDevice(m_devId);
+    for (Sample& s : m_plain) s.active = false;
+    for (Sample& s : m_spatial) s.active = false;
+    m_sources.clear();
+    if (m_deviceOpen) SDL_UnlockAudioDevice(m_devId);
+}
+
+// `UpdateSound3DPositionsAndVolumes@0071c9e0`.
+void Audio::UpdateSources() {
+    for (size_t i = 0; i < m_sources.size();) {
+        Source& s = m_sources[i];
+        s.dist = DistanceTo(s.x, s.y, s.z);
+        if (s.positional && s.dist > s.cutoff) StopSample(s);
+        if (!s.looping && !Playing(s)) {
+            m_sources.erase(m_sources.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+    // Nearest first, so that when more than three ambient loops are in range
+    // it is the far ones that stop.
+    std::stable_sort(m_sources.begin(), m_sources.end(),
+                     [](const Source& a, const Source& b) { return a.dist < b.dist; });
+    int ambient = 0;
+    for (Source& s : m_sources) {
+        if (Playing(s)) {
+            if (s.channel == kChanAmbient && ++ambient > kMaxPerChannel) StopSample(s);
+        } else if (s.positional && s.looping && s.dist < s.cutoff && ambient < kMaxPerChannel) {
+            s.volume = s.baseVolume;
+            StartSource(s);
+        }
+    }
+    // Miles follows the positional samples by itself.  A stereo file with a
+    // place is the game's to follow, with a pan of its own that reaches from a
+    // quarter to three quarters.
+    for (Source& s : m_sources) {
+        if (!s.positional || !Playing(s) || s.sample < m_plain.data() ||
+            s.sample >= m_plain.data() + m_plain.size()) {
+            continue;
+        }
+        // DEVIATION: the original puts the distance back even on a sound
+        // `SetSoundVolumeById` looks after, until that is next called.
+        if (!s.held) {
+            s.volume = s.refDist <= s.dist
+                           ? static_cast<int>(s.refDist / s.dist * static_cast<float>(s.baseVolume))
+                           : s.baseVolume;
+            s.sample->volume = s.volume;
+        }
+        const float across = (s.x - m_lx) - (s.y - m_ly) - (s.z - m_lz);
+        s.sample->pan = static_cast<int>(
+            32.0f * kInvSqrt3 * across / std::max(s.dist, 0.0001f) + 64.0f);
     }
 }
 
@@ -757,12 +937,12 @@ bool Audio::PlayMusic(const std::string& name, int loopCount, const char* why) {
         LogEntry e;
         e.tick = m_tick;
         e.file = "music/" + name;
-        e.volume = BusVolume(kChanMusic);
-        e.channel = kChanMusic;
+        e.volume = m_vol.music;
+        e.pan = kPanMiddle;
         e.why = why;
         m_logEntries.push_back(e);
-        std::printf("audio %6lld  %-44s vol=%3d pan=+0.00 dist=    0.0 ch=1  %s\n",
-                    (long long)m_tick, e.file.c_str(), e.volume, why);
+        std::printf("audio %6lld  %-44s vol=%3d music  %s\n", (long long)m_tick,
+                    e.file.c_str(), e.volume, why);
     }
     return true;
 }
@@ -810,17 +990,28 @@ void Audio::Update(int64_t deltaMs) {
     if (m_deviceOpen) {
         SDL_LockAudioDevice(m_devId);
     }
-    // `UpdateSound3DPositionsAndVolumes`: recompute every live source, then
-    // drop the ones that finished.
-    for (Voice& v : m_voices) {
-        if (v.active) {
-            ApplyDistance(v);
-        }
+    m_clockMs += deltaMs;
+    if (m_listenerMoved || m_clockMs >= m_nextPassMs) {
+        if (m_clockMs >= m_nextPassMs) m_nextPassMs = m_clockMs + kPassMs;
+        m_listenerMoved = false;
+        UpdateSources();
+    }
+    for (Sample& s : m_plain) {
+        if (s.active) UpdateLevel(s, false);
+    }
+    for (Sample& s : m_spatial) {
+        if (s.active) UpdateLevel(s, true);
     }
     if (m_deviceOpen) {
         SDL_UnlockAudioDevice(m_devId);
-    } else {
+    } else if (m_capture) {
         MixOffline(deltaMs);
+    } else {
+        // Nobody is listening, but a sound still has to end for the next one
+        // to get its slot.
+        const size_t frames = static_cast<size_t>(deltaMs * kRate / 1000);
+        for (Sample& s : m_plain) SkipSample(s, frames);
+        for (Sample& s : m_spatial) SkipSample(s, frames);
     }
 }
 
@@ -830,52 +1021,52 @@ void Audio::SDLCallback(void* userdata, uint8_t* stream, int len) {
     self->MixInto((int16_t*)stream, len / 4);
 }
 
+void Audio::SkipSample(Sample& s, size_t frames) {
+    if (!s.active) return;
+    const size_t size = s.clip->pcm.size();
+    s.pos += frames * static_cast<size_t>(s.clip->channels);
+    if (s.pos < size) return;
+    if (s.looping && size > 0) {
+        s.pos %= size;
+    } else {
+        s.active = false;
+    }
+}
+
+void Audio::MixSample(Sample& s, float* acc, int frames) const {
+    if (!s.active) return;
+    float gl = 0, gr = 0;
+    SampleGains(s.level, s.pan, m_vol.master, &gl, &gr);
+    if (gl <= 0 && gr <= 0) {
+        SkipSample(s, static_cast<size_t>(frames));
+        return;
+    }
+    const AudioClip& c = *s.clip;
+    const size_t other = c.channels == 2 ? 1 : 0;
+    for (int i = 0; i < frames; ++i) {
+        if (s.pos + static_cast<size_t>(c.channels) > c.pcm.size()) {
+            if (!s.looping || s.pos == 0) {
+                s.active = false;
+                break;
+            }
+            s.pos = 0;
+        }
+        acc[i * 2] += static_cast<float>(c.pcm[s.pos]) * gl;
+        acc[i * 2 + 1] += static_cast<float>(c.pcm[s.pos + other]) * gr;
+        s.pos += static_cast<size_t>(c.channels);
+    }
+}
+
 void Audio::MixInto(int16_t* out, int frames) {
     std::vector<float> acc((size_t)frames * 2, 0.0f);
-
-    for (Voice& v : m_voices) {
-        if (!v.active || !v.clip || v.volume <= 0) {
-            if (v.active && v.clip && v.volume <= 0 && !v.looping) {
-                // A silenced one-shot still runs its clock out.
-                v.pos += (size_t)frames * (size_t)v.clip->channels;
-                if (v.pos >= v.clip->pcm.size()) {
-                    v.active = false;
-                }
-            }
-            continue;
-        }
-        const AudioClip& c = *v.clip;
-        // Equal-power pan; the original handed the pan straight to Miles, whose
-        // curve is not recoverable.
-        const float g = (float)v.volume / 100.0f;
-        const float ang = (v.pan + 1.0f) * 0.25f * (float)M_PI;
-        const float gl = v.clip->channels == 2 ? g : g * std::cos(ang) * 1.4142f;
-        const float gr = v.clip->channels == 2 ? g : g * std::sin(ang) * 1.4142f;
-        for (int i = 0; i < frames; ++i) {
-            if (v.pos + (size_t)c.channels > c.pcm.size()) {
-                if (v.looping) {
-                    v.pos = 0;
-                } else {
-                    v.active = false;
-                    break;
-                }
-            }
-            if (c.channels == 2) {
-                acc[(size_t)i * 2] += (float)c.pcm[v.pos] * gl;
-                acc[(size_t)i * 2 + 1] += (float)c.pcm[v.pos + 1] * gr;
-                v.pos += 2;
-            } else {
-                const float s = (float)c.pcm[v.pos];
-                acc[(size_t)i * 2] += s * gl;
-                acc[(size_t)i * 2 + 1] += s * gr;
-                v.pos += 1;
-            }
-        }
-    }
+    for (Sample& s : m_plain) MixSample(s, acc.data(), frames);
+    for (Sample& s : m_spatial) MixSample(s, acc.data(), frames);
 
     if (m_music.active && m_music.clip) {
         const AudioClip& c = *m_music.clip;
-        const float g = (float)BusVolume(kChanMusic) / 100.0f;
+        // A stream is a sample too (`SoundManager::SetStreamPosition@0071c6b0`).
+        float g = 0;
+        SampleGains(m_vol.music, kPanMiddle, m_vol.master, &g, &g);
         for (int i = 0; i < frames; ++i) {
             if (m_music.pos + (size_t)c.channels > c.pcm.size()) {
                 if (m_music.loopsLeft < 0 || --m_music.loopsLeft > 0) {

@@ -2,10 +2,11 @@
 //
 // The original used the Miles Sound System (`Mss32.dll`, the `_AIL_*` imports
 // all over `SoundManager::*` in the Ghidra export).  Miles is gone, so this is
-// SDL2's raw audio device plus the mixer below; every rule the mixer applies --
-// the distance rolloff, the pan, the three-voices-per-channel cap, the volume
-// buses -- is ported from `phoenix/sound/sound_manager.cpp` and cited at the
-// point of use in audio.cpp.
+// SDL2's raw audio device plus the mixer below.  The rules for what plays --
+// the distances, one sound per source, three per channel, the volumes -- are
+// ported from `phoenix/sound/sound_manager.cpp`.  How loud that ends up on each
+// side is Miles' arithmetic, from `Mss32.dll` and the positional provider the
+// game ships as its default.  Both are cited at the point of use in audio.cpp.
 //
 // Nothing here talks to Scene; the caller passes world coordinates and a file
 // name, exactly as `SoundManager::PlaySound @0071cfd0` does.
@@ -14,6 +15,7 @@
 #define FOTGAME_AUDIO_H
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -21,36 +23,50 @@
 
 namespace ft {
 
-// `SoundManager::PlaySound`'s last argument.  The original is an int with no
-// enumeration in any dump; these are the values the call sites in the dumps
-// pass, named after what passes them:
-//
-//   0  Actor::PlayActorAttackSound's neighbours and every UI click
-//        (`SoundManager::PlaySoundByFilename(..., 0, 0)`, `WWorldWindow::HandleClickAtPoint@006ba2a0`
-//        l.22946) -- non-positional, sfx bus.
-//   1  the music bus: `PlaySound` reads `this+0x3d` (the music volume) instead
-//        of `this+0x41` (the sfx volume) when `channel == 1`.
-//   3  Actor::PlayActorAttackSound.
-//   5  ambient (`MaybePlayRandomAmbientSound`);
-//        the one channel `PlaySoundSampleWithPriority` refuses to evict for.
-//   6  speech (Actor::DoEngineThink's BrainDefault line).
-//
-// 2, 4 and 7 are not passed by anything in the dumps.  `PlaySound` looks the
-// per-channel default (min, max) distance up in a table for every channel but
-// 0 and 5, which pass their own; the table's contents are NOT in the dumps and
-// the values in audio.cpp's kChannelDistance are a reconstruction.
+// `SoundManager::PlaySound@0071cfd0`'s last argument.  The original is an int
+// with no names; these come from what each call site passes.  A channel picks
+// the volume, the pair of distances, and which sounds compete for the same
+// three slots.
 enum SoundChannel {
-    kChanDefault = 0,
-    kChanMusic = 1,
+    // Interface clicks and other sounds with no place in the world.
+    kChanFlat = 0,
+    // A unit's voice, speech and the Play Wav action.  The only channel on the
+    // speech volume.
+    kChanVoice = 1,
+    // CombatFX::SoundRelated1@00596f00, Trap::DetonateTrap@005d1190 and a
+    // ricochet.
+    kChanBlast = 2,
+    // Actor::PlayActorAttackSound@00562910 and the vehicles' guns.
     kChanAttack = 3,
+    // Actor::PlayWeaponSound@00566000 (what a hit sounds like),
+    // PlayBodyFallSound@00566990, vehicles, and scenery breaking.
+    kChanBlow = 4,
+    // Ambient sounds and humming scenery.  Carries its own distances.
     kChanAmbient = 5,
-    kChanSpeech = 6,
-    kChannelCount = 8,
+    // Doors, containers, switches, power nodes, and an actor's own
+    // Actor::SoundRelated1@00561000 sounds, such as reloading.
+    kChanObject = 6,
+    // A vehicle's engine and tyres: Vehicle::SoundRelated1@005899d0.
+    kChanEngine = 7,
+    // Footsteps: Actor::SomethingElseSoundRelated@00563c70.
+    kChanFootstep = 8,
+    kChannelCount = 9,
 };
 
-// The four buses of `bos.cfg` -- `{sound.masterVolume}`, `{sound.musicVolume}`,
+// `PlaySound`'s `entity_id`: who makes the sound.  A new sound cuts off the
+// same source's last one, whatever the channel.  0 is nobody: such sounds may
+// overlap, can't loop, and never push another sound out.
+constexpr int kNoSource = 0;
+constexpr int kSpeechSource = 0x12fd1;  // ResolveAndPlayForcedSpeechForEntity@004fb2b0
+// PORT ADDITION: an effect that is a CombatFX entity in the original and has no
+// entity here still needs a source of its own.
+constexpr int kEffectSource = 1 << 20;
+// The original passes the entity's own index, which starts at 1.
+constexpr int EntitySource(int index) { return index + 1; }
+
+// The four volumes of `bos.cfg` -- `{sound.masterVolume}`, `{sound.musicVolume}`,
 // `{sound.sfxVolume}`, `{sound.speechVolume}`, all 0..100.  They are
-// SoundManager+0x39, +0x3d, +0x41 and +0x45, all initialised to 100 by the
+// SoundManager+0x45, +0x39, +0x41 and +0x3d, all set to 100 by the
 // constructor.
 struct Volumes {
     int master = 100;
@@ -70,14 +86,13 @@ struct AudioClip {
 // A request, mirroring `SoundManager::PlaySound`'s argument list.
 struct SoundRequest {
     std::string file;          // "sound/game/riflesingle1.wav", asset-relative
-    int entityId = -1;         // PlaySound's `entity_id`; -1 == none
-    bool positional = false;
-    float x = 0, y = 0, z = 0; // world units
-    float refDist = 0;         // PlaySound's `volume` argument -- see audio.cpp
-    float cutoff = 0;          // PlaySound's `cutoff_distance`
+    int source = kNoSource;    // PlaySound's `entity_id`
+    bool positional = false;   // false is `PlaySoundByFilename@0071ccc0`
+    float x = 0, y = 0, z = 0; // metres
+    float refDist = 0;         // these two count on channels 0 and 5 only; the
+    float cutoff = 0;          // others have their own pair (see audio.cpp)
     bool looping = false;
-    int channel = kChanDefault;
-    int baseVolume = -1;       // 0..100; -1 == the channel's bus volume
+    int channel = kChanFlat;
     const char* why = "";      // for --audio-log only
 };
 
@@ -103,18 +118,27 @@ class Audio {
     // bos.cfg's `{key} = {value}` lines.
     void LoadConfig(const std::string& path);
 
-    // `SoundManager::Set3DListenerOrientation @0071e580`: the listener is the
-    // camera.  `right` is the world-space direction that maps to +x on screen;
-    // the pan is a dot product with it (see audio.cpp).
-    void SetListener(float x, float y, float z, float rightX, float rightZ);
+    // The point the view is centred on, in metres.
+    // `SoundManager::Set3DListenerOrientation@0071e580`; the listener itself
+    // hangs back from it (see audio.cpp).
+    void SetListener(float x, float y, float z);
 
     // `SoundManager::PlaySound` / `PlaySoundByFilename`.  Returns false if the
-    // file could not be resolved or every slot of the channel was busy.
+    // file could not be resolved, a one-shot is out of range, or there was no
+    // slot for it.  A loop that is out of range waits, and counts as played.
     bool Play(const SoundRequest& req);
     // Convenience for the non-positional case.
     bool PlayUi(const std::string& file, const char* why);
 
-    void StopEntity(int entityId);
+    // `SetSoundVolumeById@0071dce0`: `percent` of the channel's volume, whatever
+    // the distance.
+    void SetSourceVolume(int source, int percent);
+    // `SetSound3DParametersById@0071ddd0`: a source that moves takes its sound
+    // along.  `where` fills in the source's position, or returns false to leave
+    // it alone.
+    void MoveSources(const std::function<bool(int source, float pos[3])>& where);
+    // `StopAndDestroyAllSounds@0071d400`: a mission is over.  Leaves the music.
+    void StopAll();
 
     // `SoundManager::OpenAndStartMusicStream @0071be10` -- `name` is relative
     // to the music directory, e.g. "battle/MX_BA_GEN.MP3".  loop < 0 loops for
@@ -158,9 +182,9 @@ class Audio {
     struct LogEntry {
         int64_t tick = 0;
         std::string file;
-        int volume = 0;
-        float pan = 0;
-        float dist = 0;
+        int volume = 0;     // after the distance, on Miles' 0..127 scale
+        int pan = 0;        // 0 left .. 64 middle .. 127 right
+        float dist = 0;     // from the listener, metres; 0 for a flat sound
         int channel = 0;
         std::string why;
     };
@@ -171,20 +195,39 @@ class Audio {
     static constexpr int kRate = 44100;
 
   private:
-    struct Voice {
+    // One of Miles' samples: a slot that plays one clip.
+    struct Sample {
         std::shared_ptr<AudioClip> clip;
         size_t pos = 0;
         bool active = false;
         bool looping = false;
         int channel = 0;
-        int entityId = -1;
+        uint32_t serial = 0;    // tells this sound from the slot's next one
+        int volume = 0;         // what the game set, 0..100
+        int level = 0;          // what is heard, after the distance, 0..127
+        int pan = 64;           // 0 left .. 64 middle .. 127 right
+        // The positional slots' own.
+        float x = 0, y = 0, z = 0;
+        float refDist = 1, cutoff = 200;
+    };
+    // A sound with an owner: one record of the list at 0x008be2f4.  A loop's
+    // record outlives its sample, so it can come back into range.
+    struct Source {
+        int id = kNoSource;
+        std::string file;
+        const char* why = "";
+        std::shared_ptr<AudioClip> clip;
         bool positional = false;
+        bool looping = false;
         float x = 0, y = 0, z = 0;
         float refDist = 0, cutoff = 0;
-        int baseVolume = 0;   // 0..100, after the bus
-        int volume = 0;       // 0..100 after the distance rolloff
-        float pan = 0;        // -1 .. +1
-        std::string file;
+        float dist = 0;
+        int channel = 0;
+        int baseVolume = 0;     // the channel's volume when it was played
+        int volume = 0;
+        bool held = false;      // SetSourceVolume has the last word
+        Sample* sample = nullptr;
+        uint32_t serial = 0;
     };
     struct MusicStream {
         std::shared_ptr<AudioClip> clip;
@@ -197,8 +240,20 @@ class Audio {
     void IndexTree(const std::string& dir, const std::string& prefix);
     void MixInto(int16_t* out, int frames);
     static void SDLCallback(void* userdata, uint8_t* stream, int len);
-    void ApplyDistance(Voice& v);
-    int BusVolume(int channel) const;
+    void MixSample(Sample& s, float* acc, int frames) const;
+    static void SkipSample(Sample& s, size_t frames);
+    int ChannelVolume(int channel) const;
+    float DistanceTo(float x, float y, float z) const;
+    void UpdateLevel(Sample& s, bool spatial) const;
+    static bool Playing(const Source& s);
+    static void StopSample(Source& s);
+    Source* FindSource(int id);
+    bool StartSource(Source& s);
+    bool StartPlain(Source& s);
+    bool StartSpatial(Source& s);
+    void StartSample(Sample& slot, Source& s, int volume);
+    void UpdateSources();
+    void LogStart(const Source& s);
 
     bool m_enabled = false;
     bool m_deviceOpen = false;
@@ -212,12 +267,17 @@ class Audio {
 
     std::map<std::string, std::shared_ptr<AudioClip>> m_cache;
     size_t m_cacheBytes = 0;
-    std::vector<Voice> m_voices;
+    std::vector<Sample> m_plain;     // flat sounds and stereo files
+    std::vector<Sample> m_spatial;   // mono files with a place in the world
+    std::vector<Source> m_sources;
+    uint32_t m_serial = 0;
     MusicStream m_music;
     std::string m_musicName;
 
-    float m_lx = 0, m_ly = 0, m_lz = 0;
-    float m_rx = 1, m_rz = 0;   // the listener's right vector, world space
+    float m_lx = 0, m_ly = 0, m_lz = 0;   // the listener, metres
+    bool m_listenerMoved = true;
+    int64_t m_clockMs = 0;
+    int64_t m_nextPassMs = 0;
 
     uint32_t m_rand = 1;
     int64_t m_tick = 0;

@@ -1293,9 +1293,9 @@ private:
     int32_t CountSegmentBlockers(int32_t worldAx, int32_t worldAz, float eyeA, int32_t worldBx,
                                  int32_t worldBz, float eyeB, bool* blocked) const;
     // One positional effect at a point (metres), as PlaySoundStem does at an
-    // entity.
+    // entity.  Nobody makes it unless `source` says so.
     bool PlaySoundStemAt(const float pos[3], const std::string& stem, int channel,
-                         const char* why);
+                         const char* why, int source = kNoSource);
     bool Hostile(const LiveEntity& a, const LiveEntity& b) const;
     // milestone 11
     void LoadAI();
@@ -1452,6 +1452,7 @@ private:
     // --- milestone 13 -----------------------------------------------------
     Audio* m_audio = nullptr;          // not owned; main.cpp holds it
     float m_listener[3] = {0, 0, 0};
+    int m_effectSounds = 0;   // hands out kEffectSource numbers
     bool m_musicStarted = false;
     bool m_combatMusic = false;
     int64_t m_combatUntilMs = 0;
