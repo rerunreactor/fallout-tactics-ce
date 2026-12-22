@@ -386,6 +386,9 @@ public:
     const std::map<std::string, std::string>& Vars() const { return m_vars; }
     const std::map<std::string, std::string>& CVars() const { return m_cvars; }
     void SetVar(const std::string& k, const std::string& v) { m_vars[k] = v; }
+    // The campaign's variables as they stand when the mission starts: later
+    // missions and the bunkers ask what earlier ones set.
+    void SetCampaignVars(const std::map<std::string, std::string>& vars) { m_cvars = vars; }
     // MILESTONE 12: a mid-mission save has to restore the objective list and
     // the exit-grid flag as well as the variables.
     void RestoreObjectives(const std::vector<Objective>& o) { m_objectives = o; }
