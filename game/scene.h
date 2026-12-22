@@ -902,6 +902,7 @@ public:
     bool VehicleFire(int32_t vehicle, int32_t target, std::string* whyNot);
     std::vector<int32_t> Vehicles() const;
     void AttachTurrets();
+    void SeatSavedRiders();
     // Actor.ct_.handselected, which `WIIHand::Draw` greys the other hand by.
     bool SwapHands(int32_t index);
     // The active weapon of the selected hand.
