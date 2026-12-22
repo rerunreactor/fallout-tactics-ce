@@ -4851,10 +4851,18 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
 void Scene::CountKill(LiveEntity& killer, const LiveEntity& victim) {
     ++killer.kills;
     m_script.CountPlayerKill(killer.playerIndex, victim.playerIndex);
-    // Killing the one aimed at counts for more than killing a bystander.
+    // `Actor::EntityWasKilled @0054cc40`.  Killing the one aimed at counts for
+    // more than killing a bystander.
     if (!victim.isVehicle) {
-        const int32_t vi = static_cast<int32_t>(&victim - m_entities.data());
-        LoseGoodwill(killer, victim, killer.attackTarget == vi ? 4 : 2);
+        const bool meant = killer.attackTarget == static_cast<int32_t>(&victim - m_entities.data());
+        // The squad's name suffers for one of its own, or for anyone the map
+        // didn't make its enemy: turning them hostile first doesn't help.
+        const bool ownSide = victim.playerIndex == killer.playerIndex;
+        if (PlayerSlotSide(killer.playerIndex) == 2 &&
+            (ownSide || !m_script.StartedHostile(victim.playerIndex, killer.playerIndex))) {
+            m_script.AddReputation(meant ? -100 : -10);
+        }
+        LoseGoodwill(killer, victim, meant ? 4 : 2);
     }
     // `AwardExperienceForAttackResult @004e0480`.  Only a human player earns
     // anything, whoever the victim was: in single player nothing asks which

@@ -347,6 +347,9 @@ public:
     // `StepInterpolatedByteGrid @00502320`, every world tick with the game
     // clock: feelings drift back to the map's own.
     void StepRelations(int64_t gameTimeMs);
+    // Whether the map itself makes `player`'s team an enemy of `towards`'s,
+    // whatever has happened since.
+    bool StartedHostile(int32_t player, int32_t towards) const;
     int32_t TeamOf(int32_t player) const {
         return (player >= 0 && player < static_cast<int32_t>(m_players.size()))
                    ? m_players[static_cast<size_t>(player)].team
@@ -376,6 +379,7 @@ public:
     const std::string& DeathTextKey() const { return m_deathText; }
     bool ExitGridsOn() const { return m_exitGrids; }
     int32_t Reputation() const { return m_reputation; }
+    void AddReputation(int32_t amount);
     // The campaign's reputation before this mission, which the squad leader
     // carries into it; see the `Reputation` quantity.
     void SetCarriedReputation(int32_t r) { m_carriedReputation = r; }
