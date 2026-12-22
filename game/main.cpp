@@ -123,6 +123,7 @@ struct App {
     // The `{game.difficulty}` table value every scene's to-hit term uses,
     // the campaign's missions included; see `Scene::m_difficultyMultiplier`.
     float difficulty = 1.0f;
+    float friendlyFire = 0.25f;        // `{game.friendlyFire}`, the same way
     std::vector<std::string> orders;   // "N:move:x,z" / "N:select:i" / "N:posture:P"
 
     // --- milestone 16: the band box ---------------------------------------
@@ -1829,6 +1830,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     std::unique_ptr<Scene> next(new Scene());
     next->SetAudio(g.audio.Enabled() ? &g.audio : nullptr);
     next->SetDifficultyMultiplier(g.difficulty);
+    next->SetFriendlyFire(g.friendlyFire);
     next->SetTurnBasedSetting(g.turnBasedSingle);
     std::string err;
     if (!next->Load(full, opt, &err)) {
@@ -4067,7 +4069,7 @@ static int RunGame(int argc, char** argv) {
     // shell does.
     const bool campaignOnly =
         (g.campaignMode || vehicleCensus || !g.imageDump.empty()) && mis.empty();
-    // MILESTONE 18: `bos.cfg`'s two GAME options this port now honours --
+    // MILESTONE 18: the GAME options of `bos.cfg` this port honours, such as
     // `{game.runMode}` (0 walk / 1 smart / 2 run; see `G::runMode`) and
     // `{game.formationMode}` (`DAT_008bda1c`, which picks `cursor_moveFormation`
     // over `cursor_move`).  The file is `{key} = {value}` per line, which is
@@ -4088,7 +4090,8 @@ static int RunGame(int argc, char** argv) {
                 const size_t v0 = line.find('{', k1), v1 = line.find('}', v0 + 1);
                 if (v0 == std::string::npos || v1 == std::string::npos) continue;
                 const std::string key = line.substr(k0 + 1, k1 - k0 - 1);
-                const int n = std::atoi(line.substr(v0 + 1, v1 - v0 - 1).c_str());
+                const std::string value = line.substr(v0 + 1, v1 - v0 - 1);
+                const int n = std::atoi(value.c_str());
                 // MILESTONE 20: the file is the DEFAULT, not an override --
                 // `--run-mode` is parsed before this block runs, so without the
                 // guard the shipped `{game.runMode} = {0}` silently undid the
@@ -4097,6 +4100,9 @@ static int RunGame(int argc, char** argv) {
                 else if (key == "game.formationMode" && !formationFromFlag) g.formationMode = n;
                 else if (key == "game.difficulty" && difficulty.empty()) difficulty = std::to_string(n);
                 else if (key == "game.turnBasedSingle" && !turnBasedFromFlag) g.turnBasedSingle = n;
+                else if (key == "game.friendlyFire") {
+                    g.friendlyFire = static_cast<float>(std::atof(value.c_str()));
+                }
             }
         }
         if (g.uiOn) g.ui.SetFormationMode(g.formationMode);
@@ -4130,6 +4136,7 @@ static int RunGame(int argc, char** argv) {
     }
     g.scenep->SeedRng(combatSeed);
     g.scenep->SetTurnBasedSetting(g.turnBasedSingle);
+    g.scenep->SetFriendlyFire(g.friendlyFire);
     if (noAi) g.scenep->DisableAI();
     if (noScript) g.scenep->EnableScript(false);
     if (traceDetect) g.scenep->TraceDetection(true);
