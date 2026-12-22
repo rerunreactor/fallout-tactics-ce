@@ -7565,7 +7565,6 @@ bool SlotAcceptsClass(int32_t slot, const std::string& cls) {
 // with the fixed timestep `_DAT_0080ca54` (0.06 s) once per engine think; see
 // VehicleStep.  A metre is four world units (mapview/NOTES.md 14).
 // ---------------------------------------------------------------------------
-// Attach every standalone `VehicleWeapon` to the nearest `Vehicle`.
 // The riders a save records: a vehicle's `driver`, `gunner` and `seat0` ..
 // `seat6` references, the same fields `Vehicle::MaybeUseEntity` fills.  A
 // shipped map leaves them all empty.
@@ -7621,6 +7620,7 @@ void Scene::SeatSavedRiders() {
     }
 }
 
+// Attach every standalone `VehicleWeapon` to the nearest `Vehicle`.
 void Scene::AttachTurrets() {
     for (LiveEntity& t : m_entities) {
         if (!t.isTurret || !t.vehicleWeapon.valid) continue;
