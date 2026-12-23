@@ -1363,10 +1363,10 @@ void HarvestSquadIntoRoster() {
         m.xp = e.attr.experience;
         m.displayName = e.displayName;
         m.rank = e.rank;
-        m.hand1 = e.weapon.valid ? e.weapon.path : std::string();
-        m.hand2 = e.weapon2.valid ? e.weapon2.path : std::string();
+        m.hand1 = e.Hand(0).valid ? e.Hand(0).path : std::string();
+        m.hand2 = e.Hand(1).valid ? e.Hand(1).path : std::string();
         m.armour = e.armour.path;
-        m.ammo = e.ammo;
+        m.ammo = e.HandAmmo(0);
         m.radPoints = e.radPoints;
         m.poisonPoints = e.poisonPoints;
         m.overdosePoints = e.overdosePoints;
