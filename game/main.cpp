@@ -1835,6 +1835,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     g.scenep = g.sceneOwn.get();
     g.scenep->SeedRng(g.camp.rng ? g.camp.rng : 1);
     g.scenep->Script().SetCarriedReputation(g.camp.reputation);
+    g.scenep->Script().SetCampaignVars(g.camp.vars);
     if (restoring) {
         ApplyRosterToRestoredSquad();
     } else {
