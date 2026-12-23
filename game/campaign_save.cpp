@@ -323,7 +323,9 @@ void WriteCampaignSection(Writer& w, const CampaignState& s) {
     w.Str(f.info.empty() ? std::string() : GameRelativePath(s.campaignPath));
     w.I32(f.gridW);
     w.I32(f.gridH);
-    for (int32_t i = 0; i < f.gridW * f.gridH; ++i) w.I32(0);
+    for (int32_t i = 0; i < f.gridW * f.gridH; ++i) {
+        w.I32(static_cast<size_t>(i) < f.tiles.size() ? f.tiles[static_cast<size_t>(i)].fog : 0);
+    }
     // +0x10, THE CURRENT MISSION -- and this is the field the real game failed
     // on.  `Campaign::ReadCampaignSaveHeader @006a0c00` extracts every
     // `<campaign_save>` entry into the campaign scratch directory and then
@@ -678,7 +680,15 @@ bool ReadCampaignSection(Reader& r, CampaignState* s) {
     if (headerOnly == 0) return false;    // a full campaign is not what a save holds
     s->campaignPath = r.TaggedString();
     const int32_t w = r.I32(), h = r.I32();
-    r.Take(static_cast<size_t>(std::max(0, w)) * std::max(0, h) * 4);
+    for (int32_t x = 0; x < w; ++x) {
+        for (int32_t y = 0; y < h; ++y) {
+            const int32_t fog = r.I32();
+            if (r.Failed()) return false;
+            if (x < s->file.gridW && y < s->file.gridH) {
+                s->file.tiles[static_cast<size_t>(x) * s->file.gridH + y].fog = fog;
+            }
+        }
+    }
     s->currentMission = r.TaggedString();
     r.I32();
     const uint32_t lo = r.U32(), hi = r.U32();

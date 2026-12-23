@@ -225,7 +225,6 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
 | What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
 | Campaign clock | One game minute per world-map pixel travelled. | Nothing found reads the original's campaign clock. |
-| Fog of war | Clears one tile around the squad. | The reveal function isn't recovered. |
 | Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds. | There's no quartermaster window yet. |
 
 ### Sound
@@ -259,7 +258,6 @@ Our writer differs from the original's in these ways:
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
 - **The backpack, the squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
 - **World-state fields** in `<sgd>` are written as zeros, apart from the clocks and the tick count.
-- **The world-map fog** is written as all zeros.
 - **The movie queue** is written empty.
 
 See [the save format](../kit/formats/saves.md#how-our-writer-differs).

@@ -125,7 +125,8 @@ struct RecruitEntry {
 // `<zar>` of the tile's own art.  The vectors are the ENCOUNTER TABLE for the
 // square: the shipped values are 0/5/10/15/20.
 struct CampaignTile {
-    // `tile+0x00`, the fog-of-war state: 0 unexplored, 1 and 2 seen.  It is
+    // `tile+0x00`, the fog-of-war state: 0 unexplored, 1 seen, which is drawn
+    // at half light, 2 known.  It is
     // NOT in the `<campaign_tile>` record -- `SaveCampaignProperties` writes a
     // second gridW x gridH int array of them after the world bitmap
     // (l.17475-17495), and every one of them is 0 in the shipped file, i.e.
@@ -362,11 +363,12 @@ public:
     bool encountersEnabled = true;
     // What the squad brings to travel.  The original works these out from its
     // members as they leave a mission (@006a31d0): a vehicle's speed, whether
-    // anyone has the Pathfinder or the Explorer perk, and the best Outdoorsman
+    // anyone has the Scout, Pathfinder or Explorer perk, and the best Outdoorsman
     // skill.  Nothing sets them here yet: this port keeps no vehicle on the
     // world map and has no screen for taking perks, and no shipped recruit
-    // starts with either perk.
+    // starts with any of these perks.
     float speed = 1.0f;              // Campaign+0x23
+    bool scout = false;              // Campaign+0x20
     bool pathfinder = false;         // Campaign+0x21
     bool explorer = false;           // Campaign+0x22
     int32_t avoidChance = 0;         // Campaign+0x1c

@@ -163,7 +163,7 @@ The offsets are in the original's `Campaign` object.
 | | width × height × `<campaign_tile>` 2 | | **Full form only.** Column by column: `x` outer, `y` inner. See [the world map](#the-world-map). |
 | | u8, then a BMP | `+0x1a5` | **Full form only.** If the byte is set, a complete Windows BMP follows. Its own header gives its length. |
 | 3′ | string | | **Short form only.** The campaign file's path, `campaigns/bos.cam`. |
-| 4 | i32 w, i32 h, then w × h × i32 | `+0x1ad` | Fog of war, one value per tile. 0 means unexplored, which is drawn black. All 0 in `bos.cam`. |
+| 4 | i32 w, i32 h, then w × h × i32 | `+0x1ad` | Fog of war, one value per tile: 0 is unexplored, and drawn black; 1 is next to somewhere the squad has been, and drawn at half light; 2 is somewhere it has been (`RevealFogOfWarAroundTile@006a3e60`). All 0 in `bos.cam`. |
 | 5 | string | `+0x10` | The current mission. In `bos.cam`, the starting map's path. In a save, the name of the embedded mission world, `user/$$current$$/<map>.sav`. |
 | 6 | i32 | `+0x1c` | The squad's best Outdoorsman skill, for avoiding encounters. |
 | 7 | i64 | `+0x48` | The campaign clock. Nothing we've read uses it. |
@@ -261,7 +261,7 @@ Each `<campaign_tile>` 2 record is one square of the world map:
 |---|---|
 | Container | The same two entries, followed by a `<f2ce_roster>` 4 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. Version 2 adds each backpack item's Tag Name, version 3 the completed missions, and version 4 each member's radiation, poison and overdose points and the chems at work in them; older versions still load. |
 | `<saveh>` | The same fields. The pictures use our own fixed 3-3-2 colour palette. |
-| `<campaign>` 21 | The shipped field list, in the short form, with: <br>• the fog of war written as all zeros; <br>• rows 6 and 22 and the unknown fields (rows 23 and 27) written as 0, and row 25 as empty strings and zeros; <br>• the movie lists empty. |
+| `<campaign>` 21 | The shipped field list, in the short form, with: <br>• rows 6 and 22 and the unknown fields (rows 23 and 27) written as 0, and row 25 as empty strings and zeros; <br>• the movie lists empty. |
 | `<sgd>` 5 | Only the clock, tick count and real time are filled in. The other fields are 0, apart from `+0x42b`, which is 1. The string tables are empty. |
 | `<SSG>` 1 | The second float is 0, and the last field repeats the tick count. |
 | Entities | The map's records, with updated positions (`frame`), hit points and action points. Worn items and loaded ammunition are added as new slots, which `Hand1`, `Hand2`, `Armour` and `Ammo` refer to; a seated gunner's `Hand1` is their own weapon, not the vehicle's gun. Who rides a vehicle is in each actor's `Vehicle` and the vehicle's `driver`, `gunner` and `seat0`–`seat6` references, the vehicle's side in its `Player Index`, and the rounds in its gun in the `Count` of its turret's `Ammo`, appended when the map gave it none. Names keep the narrow form the map used. Nothing else in a record changes: doors, switches, consoles, alarms, lights and containers keep the map's state, and containers and corpses keep the map's items. An item picked up off the ground is left out and its slot freed, and a dropped one is a new record. |
