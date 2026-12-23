@@ -55,9 +55,12 @@ bool ParseInts(const char* s, int n, int64_t* out);
 // skips an entity whose virtual IsHidden() returns true (`Entity::RenderObjectMaybe@005e2080`
 // l.14755) and IsHidden is vtable slot 238, but no per-class override is in the
 // supplied decompilation, so *which* classes return true is not recoverable
-// from it.  These three are chosen from the data; see mapview/NOTES.md 19b.
+// from it.  Three are chosen from the data; see mapview/NOTES.md 19b.  Radiation
+// is here because `Radiation::InitDefaultEntityFields @0059e7a0` sets a field that
+// otherwise only Light, SpawnPoint and the two spawners set.
 inline bool IsEditorMarkerClass(const std::string& className) {
-    return className == "WayPoint" || className == "Light" || className == "SpawnPoint";
+    return className == "WayPoint" || className == "Light" || className == "SpawnPoint" ||
+           className == "Radiation";
 }
 
 // ---------------------------------------------------------------------------

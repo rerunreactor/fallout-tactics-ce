@@ -65,12 +65,13 @@ It was checked against the code. In the source, every approximation is labelled 
 - Attributes, derived stats and skills are computed as the original computes them.
 - Unarmed attacks come from the race table.
 - The levels stored on map actors are applied, with their hit points and the deterministic part of the skill spending.
-- The perks on a character's sheet count. Twelve that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket and Bluff Master.
+- The perks on a character's sheet count. Sixteen that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket, Bluff Master, Flower Child, Psychotic, Rad Child and Talon of Fear.
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
 - Looting works for containers, corpses and items on the ground, with the original's reach and weight rules and loot window.
 - An item dragged out of the inventory onto the world is dropped at the squad member's feet, and anyone can pick it up again.
 - Food, drink and chems work: a double click on one in the inventory takes it. Healing rolls in the item's range, raised by the healing rate. A chem runs through its stages, each with its own changes to stats and hit points, with stats kept within the race's limits, and may end in withdrawal for someone who got addicted. Too much is an overdose, which can kill. Robots can't take any. What is at work in a squad member travels with them from map to map and is saved.
+- Radiation and poison harm. The maps' radiation zones, glowing people and the weapons that say so add points, as many as the damage they do. Poison takes a tenth of its points in hit points at a time, sooner the more there is. Radiation lowers stats and healing in five steps from 100 points up. Only a resistance of 100% helps, as in the original.
 
 ### Mission scripting
 
@@ -177,7 +178,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Line of fire and cover | Walks the navigation grid, using tile flags (ethereal, window, cover, climbable) whose meanings come from the data. | The original uses a swept-box search through the map. |
 | Vehicles in the turn queue | Only a vehicle with a driver is queued, and whether its turn is over is checked every tick. | The original queues every vehicle of a side and asks at each think, every 0.25 s; an empty vehicle's turn ends as soon as it starts, so neither shows. |
 | Bursts | Shots are allotted with the original's rule. Each target that takes a hit rolls one critical, as the original does, using our single-shot critical chance with the target's capped burst chance. | Whether the mode's damage multiplier applies to burst rolls is still open, and the original's critical chance (`CalculateAttackApproachScore@0061c170`) isn't ported. |
-| Blasts | A blast goes off at the moment of the throw or shot. A wall between the thrower and where a missed throw lands doesn't stop it. Each victim's critical uses the burst rule above. The blast's secondary damage (knock-over, stun, poison, radiation) isn't applied, and the AI doesn't avoid catching its own side. | The projectile's flight (`CombatFX`), `ApplySecondaryDamageEffects@00619cb0` and `ChooseWeaponModeAvoidingFriendlyFire@00520ac0` aren't ported. |
+| Blasts | A blast goes off at the moment of the throw or shot. A wall between the thrower and where a missed throw lands doesn't stop it. Each victim's critical uses the burst rule above. The blast's knock-over and stun aren't applied, and the AI doesn't avoid catching its own side. | The projectile's flight (`CombatFX`), `ApplySecondaryDamageEffects@00619cb0` and `ChooseWeaponModeAvoidingFriendlyFire@00520ac0` aren't ported. |
 | Enemies lying down | An enemy with a weapon that can't be used lying down gets up to a crouch to attack. | How the original's AI gets them up isn't found. |
 | Death animations | Chosen from damage type and overkill. | Mapped from the sprite sequence names. |
 | Melee modes with no stated range | 2 m. | Every shipped melee mode that does state a range says 2 m. |
@@ -283,9 +284,9 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
 | Enemies' weapons | Enemies pick a mode and a hand, but they don't take a better weapon from the pack or the ground (`SphereSearch_2@005224c0`). |
-| Radiation and poison | The points that food, drink and chems add or take away are counted and saved, but nothing else adds any and they do no harm yet (`Actor::ApplyPoisonDamage@0057c000`). |
+| Radiation and poison | Someone who glows doesn't give off light, the Geiger counter doesn't click, nobody heals or dies of radiation as the hours pass (`Actor::MaybeHealOverTime@0057c770`), and the character screen doesn't show either condition. What a trip does to poison in the original isn't traced; here it waits. |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
-| The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from the ten under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
+| The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
 | Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
 | Random encounter forces | The roll and its spawn list are computed, but the rolled force isn't placed on the encounter map. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |

@@ -443,6 +443,19 @@ void Scene::AddLiveEntities(size_t first, size_t last, size_t firstSquad) {
         if (!inst.hasFrame) {
             continue;
         }
+        if (inst.className == "Radiation") {
+            RadiationZone zone;
+            std::copy_n(inst.pos, 3, zone.pos);
+            std::string err;
+            const EntProto* p = m_protos->Get(inst.entPath, &err);
+            const Esh* const from[2] = {p != nullptr ? &p->block.esh : nullptr, &inst.esh};
+            for (const Esh* s : from) {
+                if (s == nullptr) continue;
+                s->GetFloat("Radius", &zone.radius);
+                s->GetFloat("RadiationLevel", &zone.level);
+            }
+            m_radiationZones.push_back(zone);
+        }
         if (!m_opt.drawMarkers && IsEditorMarkerClass(inst.className)) {
             continue;
         }
@@ -1612,7 +1625,9 @@ void Scene::Update(int64_t deltaMs) {
         }
         for (LiveEntity& e : m_entities) {
             if (!e.chems.empty() || e.overdosePoints > 0) ThinkChems(e);
+            if (e.poisonPoints > 0) ThinkPoison(e);
         }
+        ThinkRadiation();
         // MILESTONE 7.  `Actor::DoEngineThink @0056c090` runs ProcessAnimation
         // and then Actor::Move, in that order, so the distance a tick covers is
         // the frame the tick has just switched to.
@@ -4524,7 +4539,7 @@ void Scene::ResolveBlast(LiveEntity& e, LiveEntity& aim, const HitTerms& terms,
 // - the Hit the Deck perk halves the damage that is left.
 //
 // `ApplySecondaryDamageEffects @00619cb0` runs for each one too.  The port has
-// no secondary damage (knockover, stun, poison, radiation) yet.
+// its poison and radiation, but no knockover or stun yet.
 // The critical is `RollBurstCritical`'s, a RECONSTRUCTION for the same reason
 // as a burst's: the original's critical chance isn't ported.  Only
 // combatants are hit; the original also hands the blast to scenery, which
@@ -4724,6 +4739,21 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
         total = target.immuneFriendly
                     ? 0
                     : static_cast<int32_t>(static_cast<float>(total) * m_friendlyFire);
+    }
+
+    // `ApplySecondaryDamageEffects @00619cb0`: the points are the damage dealt.
+    // The kind is the weapon's own or else its ammunition's.  Of the shipped
+    // ammunition only depleted uranium, spelled like this, irradiates.
+    if (total > 0 && target.isActor) {
+        std::string special = attacker.weapon.secondaryDamage;
+        if (special.empty() && IEq(attacker.weapon.ammoVariant, "Depleted Uranuim")) {
+            special = "radiation";
+        }
+        if (IEq(special, "radiation")) Radiate(target, static_cast<float>(total));
+        if (IEq(special, "poison") ||
+            (attacker.attr.perks[kPerkTalonOfFear] > 0 && attacker.weapon.IsUnarmed())) {
+            Poison(target, static_cast<float>(total), false);
+        }
     }
 
     const int32_t hpBefore = target.hp;
@@ -7750,9 +7780,14 @@ void Scene::ChangeStats(LiveEntity& e, const Attributes& delta, float multiplier
         changes += (changes.empty() ? " " : ", ") + std::string(kNames[i]) + (d > 0 ? " +" : " ") +
                    std::to_string(d);
     }
-    if (log && !changes.empty()) {
+    if (log && !changes.empty() && e.playerIndex == m_spawnPlayer) {
         Logf("%s stats have changed:%s.", e.ShownName().c_str(), changes.c_str());
     }
+}
+
+// The time from one poison damage to the next: the more, the sooner.
+static int64_t PoisonDelayMs(int32_t points) {
+    return std::max<int64_t>(7000, 50500 - 700 * static_cast<int64_t>(points));
 }
 
 // `Actor::AddOverdosePoints @0057c1d0`.  The knockout below the deadly level
@@ -7801,8 +7836,8 @@ bool Scene::StartChemStage(LiveEntity& e, ChemEffect* c, const ConsumableDef& d,
     // `Actor::AdjustActorStatusBasedOnEffectChangeEtc @0056f250`.
     e.hp = std::min(e.maxHp, static_cast<int32_t>(static_cast<float>(e.hp) +
                                                   static_cast<float>(st.hitPoints) * m));
-    e.radPoints = std::max(0, e.radPoints + static_cast<int32_t>(st.radPoints * m));
-    e.poisonPoints = std::max(0, e.poisonPoints + static_cast<int32_t>(st.poisonPoints * m));
+    Poison(e, static_cast<float>(st.poisonPoints) * m, false);
+    Radiate(e, static_cast<float>(st.radPoints) * m);
     return true;
 }
 
@@ -7876,7 +7911,8 @@ bool Scene::UseItem(int32_t entity, int32_t index, std::string* whyNot) {
     if (e.attr.otrait[kOtChemResistant]) chance /= 2;
     c.addicted = m_rng.Percentile() - 1 < chance;
     if (c.addicted) {
-        Logf("%s gained addiction to %s.", e.ShownName().c_str(), ItemName(item.displayName).c_str());
+        Logf("%s gained addiction to %s.", e.ShownName().c_str(),
+             ItemName(item.displayName).c_str());
         PushStatusFloat(entity, "ent_addicted", 1500);
     }
     // Psychotic doubles psycho's effect and halves what follows it.
@@ -7938,6 +7974,133 @@ void Scene::RestoreChems(int32_t entity, const std::vector<ChemEffect>& chems) {
         }
         c.nextMs += m_gameTimeMs;
         e.chems.push_back(c);
+    }
+    AdjustRadLevel(e, false);
+    if (e.poisonPoints > 0) e.nextPoisonMs = m_gameTimeMs + PoisonDelayMs(e.poisonPoints);
+}
+
+// `ReasonMessage`'s handler `@0062d940` tells only of the player's own people.
+void Scene::EventLog(const LiveEntity& e, const char* fmt, int32_t amount) {
+    if (e.playerIndex == m_spawnPlayer) Logf(fmt, e.ShownName().c_str(), amount);
+}
+
+void Scene::EventFloat(const LiveEntity& e, const char* key) {
+    if (e.playerIndex != m_spawnPlayer) return;
+    PushStatusFloat(static_cast<int32_t>(&e - m_entities.data()), key, 1500);
+}
+
+// `Actor::RadiateEntity @0057b4c0`.  The original divides the resistance by 100
+// as a whole number, so less than 100% of it doesn't help.
+void Scene::Radiate(LiveEntity& e, float amount) {
+    if (!e.isActor || e.dead || amount == 0.0f) return;
+    if (amount > 0.0f) amount -= static_cast<float>(e.attr.radResist / 100) * amount;
+    const int32_t before = e.radPoints;
+    e.radPoints = std::max(0, static_cast<int32_t>(static_cast<float>(before) + amount));
+    if (e.attr.perks[kPerkRadChild] > 0 && amount > 0.0f) {
+        e.hp = std::min(e.maxHp, static_cast<int32_t>(static_cast<double>(e.hp) + amount * 0.2));
+    }
+    if (amount > 0.0f && before / 50 != e.radPoints / 50) {
+        EventLog(e, e.radPoints % 2 == 0 ? "%s is glowing." : "%s looks ill.");
+    }
+    if (amount < 0.0f) {
+        EventLog(e, "%s looks a little better.");
+        EventFloat(e, "ent_feelBetter1");
+    }
+    AdjustRadLevel(e, true);
+}
+
+// `Actor::AdjustRadLevelFromRadPoints @0057ba60`, with the penalties of
+// `ApplyRadLevelPenalties @0057bb50`.  They are temporary bonuses, so the race's
+// limits hold them.
+void Scene::AdjustRadLevel(LiveEntity& e, bool log) {
+    const int32_t p = e.radPoints;
+    const int32_t level = p < 100 ? 0 : p < 200 ? 1 : p < 400 ? 2 : p < 600 ? 3 : p < 1000 ? 4 : 5;
+    if (level == e.radLevel) return;
+    static const char* const kLooks[6] = {
+        "", "%s looks very nauseous.",
+        "%s looks very nauseous, and after some mild vomiting, slightly fatigued.",
+        "%s is very fatigued, the vomiting does not stop, and recovery time is impaired.",
+        "%s is hemorrhaging violently, is very sick, and hair is falling out.",
+        "%s is hemorrhaging violently and continuously."};
+    // The seven stats and the healing rate.  The original's table has numbers in
+    // Luck's column too, but nothing reads them.
+    static const int32_t kPenalty[6][8] = {
+        {0, 0, 0, 0, 0, 0, 0, 0},        {-1, 0, 0, 0, 0, 0, 0, 0},
+        {-1, 0, 0, 0, 0, -1, 0, -3},     {-2, 0, -1, 0, 0, -2, 0, -5},
+        {-4, -3, -3, -3, -1, -5, 0, -10}, {-6, -5, -5, -5, -3, -6, 0, -10}};
+    if (log && level > 0) EventLog(e, kLooks[level]);
+    auto apply = [&](int32_t l, int sign) {
+        if (l == 0) return;
+        Attributes d;
+        for (int i = 0; i < kStatCount; ++i) *d.Stat(i) = kPenalty[l][i];
+        d.healRate = kPenalty[l][7];
+        ChangeStats(e, d, 1.0f, sign, true, log);
+    };
+    apply(e.radLevel, -1);
+    apply(level, 1);
+    e.radLevel = level;
+}
+
+// `Radiation::DoGameThink @0059eaf0` and the glow in `Actor::DoLongTick
+// @0057cb90`: every ten seconds a zone gives its level to every actor in its
+// radius, and whoever glows gives 2 to everyone within 10 units who doesn't.
+void Scene::ThinkRadiation() {
+    if (m_gameTimeMs < m_nextRadiationMs) return;
+    m_nextRadiationMs = m_gameTimeMs + 10000;
+    // `Actor::IsGlowing @0056cec0`.
+    auto glows = [](const LiveEntity& e) {
+        return e.attr.otrait[kOtGlowingOne] || e.radPoints >= 400;
+    };
+    auto within = [this](const LiveEntity& e, const float* p, float radius) {
+        const float dx = e.wpos[0] - p[0], dy = e.wpos[1] - p[1], dz = e.wpos[2] - p[2];
+        return e.isActor && IsLegalTarget(e) && std::sqrt(dx * dx + dy * dy + dz * dz) <= radius;
+    };
+    for (const RadiationZone& z : m_radiationZones) {
+        for (LiveEntity& e : m_entities) {
+            if (within(e, z.pos, z.radius)) Radiate(e, z.level);
+        }
+    }
+    for (const LiveEntity& from : m_entities) {
+        if (!from.isActor || from.dead || !glows(from)) continue;
+        for (LiveEntity& e : m_entities) {
+            if (!glows(e) && within(e, from.wpos, 10.0f)) Radiate(e, 2.0f);
+        }
+    }
+}
+
+// `Actor::PoisonEntity2 @0057bcd0`.  Every dose starts the wait for the next
+// damage again.  The resistance works as `Radiate`'s does.
+void Scene::Poison(LiveEntity& e, float amount, bool silent) {
+    if (!e.isActor || e.dead || amount == 0.0f) return;
+    if (amount > 0.0f) amount -= static_cast<float>(e.attr.poisonResist / 100) * amount;
+    e.poisonPoints =
+        std::max(0, static_cast<int32_t>(static_cast<float>(e.poisonPoints) + amount));
+    e.nextPoisonMs =
+        e.poisonPoints > 0 ? m_gameTimeMs + PoisonDelayMs(e.poisonPoints) : 0;
+    if (amount > 0.0f) {
+        EventLog(e, "%s has been poisoned!");
+        EventFloat(e, "ent_poison");
+    } else if (amount < 0.0f && e.poisonPoints == 0) {
+        EventLog(e, "%s has been cured of all poison.");
+        EventFloat(e, "ent_poisonCured");
+    } else if (amount < 0.0f && !silent) {
+        EventLog(e, "%s looks a little better.");
+        EventFloat(e, "ent_feelBetter1");
+    }
+}
+
+// `Actor::ApplyPoisonDamage @0057c000`: a tenth of the points, at least one,
+// leaves the body as damage.  Armour doesn't matter.
+void Scene::ThinkPoison(LiveEntity& e) {
+    if (e.dead || e.nextPoisonMs >= m_gameTimeMs) return;
+    const int32_t loss = std::max(1, e.poisonPoints / 10);
+    Poison(e, static_cast<float>(-loss), true);
+    e.hp -= loss;
+    EventLog(e, "%s has taken %d damage from poison.", loss);
+    EventFloat(e, "ent_poisonDamage");
+    if (e.hp <= 0) {
+        EventLog(e, "%s slumps to the ground dead as the poison reaches their heart.");
+        KillEntity(e, "normal", loss, 1);
     }
 }
 

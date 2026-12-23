@@ -970,16 +970,21 @@ void RunOrders() {
                         (long long)(g.scenep->GameTimeMs() / 1000));
         } else if (what == "sheet") {
             const int32_t who = static_cast<int32_t>(std::atoll(arg.c_str()));
+            if (who < 0 || static_cast<size_t>(who) >= g.scenep->Entities().size()) {
+                std::printf("frame %lld: sheet %d: no such entity\n", (long long)g.frameNo, who);
+                continue;
+            }
             const LiveEntity& e = g.scenep->Entities()[static_cast<size_t>(who)];
             const Attributes& t = e.attr;
             std::printf("frame %lld: sheet %d: stats %d %d %d %d %d %d %d hp %d/%d ap %d ac %d "
-                        "carry %d resist %d radiation %d guns %d firstaid %d | radiation %d "
-                        "poison %d overdose %d chems %zu\n",
+                        "carry %d resist %d radiation %d guns %d firstaid %d | radiation %d/%d "
+                        "poison %d overdose %d chems %zu at %d,%d,%d\n",
                         (long long)g.frameNo, who, t.strength, t.perception, t.endurance,
                         t.charisma, t.intelligence, t.agility, t.luck, e.hp, e.maxHp, e.maxAp,
                         t.armorClass, t.maxCarryWeight, t.resist[0], t.radResist,
                         t.skills[game::kSkillSmallGuns], t.skills[game::kSkillFirstAid],
-                        e.radPoints, e.poisonPoints, e.overdosePoints, e.chems.size());
+                        e.radPoints, e.radLevel, e.poisonPoints, e.overdosePoints,
+                        e.chems.size(), e.world[0], e.world[1], e.world[2]);
         } else if (what == "loot-take") {
             // One row of the open loot window's left list into the actor's own.
             const int32_t idx = static_cast<int32_t>(std::atoll(arg.c_str()));
