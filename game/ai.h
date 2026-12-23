@@ -171,6 +171,11 @@ struct BaseAiState {
     // Deadlines, in World.realtime seconds.
     double nextEngineThink = 0.0;
     double nextPerceive = 0.0;
+    double nextWeaponChoice = 0.0;   // 2 s after `BaseAI+0x235`, the last one
+
+    // `BaseAI+0x23b`: the rounds the final boss had when it last changed its
+    // weapon's mode.  -1 before the first time.
+    int32_t roundsAtModeChange = -1;
 
     // `BaseAI+0x254` vislist: the entities this AI has seen, which is what the
     // Attack demeanour picks its target out of.

@@ -4253,6 +4253,7 @@ void Scene::UseUpHeldWeapon(LiveEntity& e) {
         if (!w.valid) continue;
         if (w.path.empty()) w.path = it.entPath;
         w.tagName = it.tagName;
+        w.SelectStrongestMode();   // `Weapon::ApplyEquip @005d9790`
         e.weapon = w;
         e.unarmedHand[0] = false;
         e.ammo = w.magazine;
@@ -4294,11 +4295,12 @@ void Scene::UseUpHeldWeapon(LiveEntity& e) {
 // scaled by `_DAT_00810d60 == 1/pi`), against `_DAT_00824c80 == 0.12` for a
 // `Burst` spread and `_DAT_00824c84 == 0.17` for a `Spray`.
 // ---------------------------------------------------------------------------
-void Scene::ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t shots,
-                         float apBefore, int32_t ammoBefore) {
+std::vector<Scene::BurstCandidate> Scene::BurstBystanders(const LiveEntity& e,
+                                                          int32_t target) const {
+    std::vector<BurstCandidate> cands;
     const WeaponMode& mode = *e.weapon.Mode();
     const int32_t self = static_cast<int32_t>(&e - m_entities.data());
-    const LiveEntity& aim = m_entities[static_cast<size_t>(e.attackTarget)];
+    const LiveEntity& aim = m_entities[static_cast<size_t>(target)];
 
     const float ax = e.wpos[0], az = e.wpos[2];
     float dirX = aim.wpos[0] - ax, dirZ = aim.wpos[2] - az;
@@ -4312,16 +4314,10 @@ void Scene::ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t sh
     else if (mode.spreadType == "Spray") arc = 0.17f;
     const float cosArc = std::cos(arc * 3.14159265f);
 
-    struct Cand {
-        int32_t idx;
-        int32_t chance;
-    };
-    std::vector<Cand> cands;
-    cands.push_back({e.attackTarget, std::min(primaryTerms.total, k::kBurstChanceCap)});
     if (arc > 0.0f) {
         for (size_t i = 0; i < m_entities.size(); ++i) {
             const int32_t idx = static_cast<int32_t>(i);
-            if (idx == self || idx == e.attackTarget) continue;
+            if (idx == self || idx == target) continue;
             const LiveEntity& c = m_entities[i];
             if (!IsLegalTarget(c)) continue;
             float cx = c.wpos[0] - ax, cz = c.wpos[2] - az;
@@ -4337,19 +4333,29 @@ void Scene::ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t sh
             HitTerms t2;
             ComputeHitChance(self, idx, &t2);
             if (t2.blocked || t2.outOfRange || t2.total <= 0) continue;
-            cands.push_back({idx, std::min(t2.total, k::kBurstChanceCap)});
+            cands.push_back({idx, t2.total});
         }
     }
+    return cands;
+}
+
+void Scene::ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t shots,
+                         float apBefore, int32_t ammoBefore) {
+    const WeaponMode& mode = *e.weapon.Mode();
+    const LiveEntity& aim = m_entities[static_cast<size_t>(e.attackTarget)];
+    std::vector<BurstCandidate> cands = BurstBystanders(e, e.attackTarget);
+    cands.insert(cands.begin(), {e.attackTarget, primaryTerms.total});
+    for (BurstCandidate& c : cands) c.chance = std::min(c.chance, k::kBurstChanceCap);
 
     int skillIdx = SkillIndexFromName(mode.weaponSkill);
     if (skillIdx < 0) skillIdx = kSkillSmallGuns;
     int32_t total = std::max(0, 100 - e.attr.skills[skillIdx]);
-    for (const Cand& c : cands) total += c.chance;
+    for (const BurstCandidate& c : cands) total += c.chance;
     if (total < 101) total = 100;
 
     int32_t remaining = shots;
     int32_t landed = 0;
-    for (const Cand& c : cands) {
+    for (const BurstCandidate& c : cands) {
         if (remaining < 1) break;
         int32_t n = static_cast<int32_t>(static_cast<float>(c.chance) *
                                              static_cast<float>(shots) /
@@ -6082,6 +6088,106 @@ bool Scene::MoveToward(BaseAiState& s, float wx, float wz, bool run) {
 }
 
 // ---------------------------------------------------------------------------
+// Which mode the AI fires in -- `ChooseWeaponModeAvoidingFriendlyFire
+// @00520ac0`, at most every two seconds.
+//
+// The weapon goes to its strongest mode, which for an automatic one is the
+// burst.  When that can catch more than the target, it goes back to the mode
+// that uses the fewest rounds
+//   - with fewer than 10 spare rounds in the pack, or
+//   - when the attack would do its own side more harm than the enemy: the sum
+//     of `relation * chance` over everyone it could hit, where a friend's
+//     relation is above 0 and an enemy's below.
+// Whoever has no line of fire or stands out of range doesn't count.
+//
+// The final boss (`Actor::IsCyborgGeneral @0056c8a0`, by its sprite) steps
+// through its weapon's modes instead, each time it has used up 0 to 3 rounds.
+//
+// Not ported: the other half of the function, which swaps hands, puts an empty
+// weapon away and takes a better one from the pack or the ground.
+// ---------------------------------------------------------------------------
+void Scene::AiChooseWeaponMode(BaseAiState& s) {
+    const double now = static_cast<double>(m_ticks) * 0.07;
+    if (now < s.nextWeaponChoice) return;
+    s.nextWeaponChoice = now + 2.0;
+    LiveEntity& e = m_entities[static_cast<size_t>(s.entity)];
+    WeaponDef& w = e.weapon;
+    if (w.NumModes() == 0) return;
+    const int32_t before = w.selectedMode;
+
+    if (e.spritePath.find("CyborgGeneral") != std::string::npos) {
+        const int32_t rounds = e.ammo + e.ammoReserve;
+        if (s.roundsAtModeChange < 0) {
+            s.roundsAtModeChange = rounds;
+            w.selectedMode = 0;
+        }
+        int32_t need = static_cast<float>(m_rng.Rand15()) * k::kRandUnit < 0.1f ? 0 : 1;
+        const float r = static_cast<float>(m_rng.Rand15()) * k::kRandUnit;
+        need += static_cast<int32_t>(3.0f * r * r);
+        if (std::abs(s.roundsAtModeChange - rounds) >= need) {
+            w.selectedMode = (w.selectedMode + 1) % w.NumModes();
+            s.roundsAtModeChange = rounds;
+        }
+    } else if (w.SelectStrongestMode()) {
+        const char* why = nullptr;
+        if (e.ammoReserve < 10) {
+            why = "few rounds left";
+        } else if (AiAttackHurtsFriends(e, s.currentTarget)) {
+            why = "friends in the way";
+        }
+        if (why != nullptr) {
+            w.SelectLightestMode();
+            if (w.selectedMode != before) {
+                Logf("%s: %s to %s, %s", e.label.c_str(), w.displayName.c_str(),
+                     w.Mode()->modeName.c_str(), why);
+            }
+            return;
+        }
+    }
+    if (w.selectedMode != before) {
+        Logf("%s: %s to %s", e.label.c_str(), w.displayName.c_str(), w.Mode()->modeName.c_str());
+    }
+}
+
+// The friendly fire test at the end of `ChooseWeaponModeAvoidingFriendlyFire`:
+// true when the attack would hurt its own side more than the enemy.
+bool Scene::AiAttackHurtsFriends(const LiveEntity& e, int32_t target) const {
+    const WeaponMode& mode = *e.weapon.Mode();
+    const LiveEntity& aim = m_entities[static_cast<size_t>(target)];
+    const float radius = e.weapon.damageRadius;
+    const bool radial = mode.spreadType == "Radial";
+    std::vector<BurstCandidate> caught;
+    auto add = [&](int32_t i) {
+        HitTerms terms;
+        ComputeHitChance(static_cast<int32_t>(&e - m_entities.data()), i, &terms);
+        if (!terms.blocked && !terms.outOfRange) caught.push_back({i, terms.total});
+    };
+    if (radius > 0.0f || radial) {
+        // `SphereSearch_4 @00526a30`: the blast around the target, or for a
+        // Radial spread everything within the mode's range and 3 m.
+        const LiveEntity& centre = radius > 0.0f ? aim : e;
+        const float reach = radius > 0.0f ? radius : mode.maxRange + 3.0f;
+        for (size_t i = 0; i < m_entities.size(); ++i) {
+            const LiveEntity& c = m_entities[i];
+            if (&c == &e || !IsLegalTarget(c)) continue;
+            const float dx = c.wpos[0] - centre.wpos[0], dy = c.wpos[1] - centre.wpos[1],
+                        dz = c.wpos[2] - centre.wpos[2];
+            if (dx * dx + dy * dy + dz * dz <= reach * reach) add(static_cast<int32_t>(i));
+        }
+    } else {
+        add(target);
+        const std::vector<BurstCandidate> near = BurstBystanders(e, target);
+        caught.insert(caught.end(), near.begin(), near.end());
+    }
+    int32_t sum = 0;
+    for (const BurstCandidate& c : caught) {
+        const LiveEntity& o = m_entities[static_cast<size_t>(c.idx)];
+        sum += m_script.Relation(e.playerIndex, o.playerIndex) * c.chance;
+    }
+    return sum > 0;
+}
+
+// ---------------------------------------------------------------------------
 // The Attack demeanour -- `Actor::AIEvaluateCombatEngagementScore @00519d50`.
 // Its shape, in the order the original tests:
 //
@@ -6107,6 +6213,7 @@ float Scene::DemeanourAttack(BaseAiState& s) {
     if (!AiSelectTarget(s)) return 0.0f;
     const int32_t tgt = s.currentTarget;
     const LiveEntity& t = m_entities[static_cast<size_t>(tgt)];
+    AiChooseWeaponMode(s);
 
     HitTerms terms;
     const bool canHit = ComputeHitChance(s.entity, tgt, &terms);
@@ -10146,6 +10253,7 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
             w.path = item.entPath;
         }
         w.tagName = item.tagName;
+        w.SelectStrongestMode();   // `Weapon::ApplyEquip @005d9790`
         (to == 0 ? e.weapon : e.weapon2) = w;
         e.unarmedHand[to] = false;
         if (to == 0) e.ammo = w.magazine;
