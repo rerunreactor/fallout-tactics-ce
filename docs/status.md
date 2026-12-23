@@ -65,6 +65,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - Attributes, derived stats and skills are computed as the original computes them.
 - Unarmed attacks come from the race table.
 - The levels stored on map actors are applied, with their hit points and the deterministic part of the skill spending.
+- The character screen shows a member's whole sheet, in the original's layout, with a description of whatever is clicked. Numbers that equipment, chems or illness change are blue or red. Skill points are spent there: a point raises a skill by one, or two if it's tagged, and costs one point below 100% and two to six above it. Done keeps the changes and Cancel drops them.
 - The perks on a character's sheet count. Seventeen that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket, Bluff Master, Flower Child, Psychotic, Rad Child, Cancerous Growth and Talon of Fear.
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
@@ -284,12 +285,13 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Critical effects | Someone knocked over or out is on their feet right after the fall, but counts as down, so easier to hit, until a doctor helps. Weapon-damage criticals do nothing. Nor do drop-weapon ones, but that is the original's behaviour too: `Actor::ActorDisarm@005504c0` refuses any weapon that can be removed. |
-| Injuries | The interface doesn't list them, and nobody complains about theirs aloud. First aid doesn't leave bandages. |
+| Injuries | Nobody complains about theirs aloud, and first aid doesn't leave bandages. |
+| Warning boxes | The game screen doesn't show the boxes that name what ails the selected character (`BuildActiveStatusEffectStringList@00478ed0`). |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
-| Radiation and poison | Someone who glows doesn't give off light, the Geiger counter doesn't click, and the character screen doesn't show either condition. What a trip does to poison in the original isn't traced; here it waits. |
-| The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
+| Radiation and poison | Someone who glows doesn't give off light, and the Geiger counter doesn't click. What a trip does to poison in the original isn't traced; here it waits. |
+| The rest of chems | An overdose that doesn't kill doesn't knock anyone out, and fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`). |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
-| Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
+| Picking perks | Squad members level up with the original's ladder and gains, but there's no way to pick a perk yet, so they accumulate. The character screen's Kills tab is empty, and its Status tab shows only the rank. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |
 | Multi-level movement | Ctrl + click (force move to the same level) is accepted but ignored. |
 

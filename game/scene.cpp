@@ -3472,12 +3472,18 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
     if (instance.Find("Level") != nullptr) instance.GetInt("Level", &npcLevel);
     const int grantedLevels = ApplyStoredLevel(&e.attr, npcLevel);
 
+    e.base = e.attr;
     e.attr.Derive();
     if (grantedLevels > 0) {
         // `Actor::Levelup @00577280` -> `AutoAllocateLevelUpPoints @005775c0`,
         // whose deterministic arm spends `(skillPoints * 5) / 18` on each
         // tagged skill.  Its two random arms are not ported; see combat.h.
+        const Attributes before = e.attr;
         AutoAllocateLevelUpPoints(&e.attr);
+        for (int i = 0; i < kSkillCount; ++i) {
+            e.base.skills[i] += e.attr.skills[i] - before.skills[i];
+        }
+        e.base.skillPoints = e.attr.skillPoints;
     }
 
     // `Current Attributes` is the only part of the sheet READ BACK rather than
@@ -5826,9 +5832,9 @@ int32_t Scene::PlayerSide() const {
 // `PlayerSide()` is the fallback for a map with no `<Player>` list at all.
 // `Actor::GrantXP @00576fb0` runs `Attributes::CheckLevelUpAndGiveStatGainIfSo
 // (amount, include_swift_learner = 1)` on the actor's sheet and, when the level
-// changed, `Actor::Levelup @00577280` (vtable +0x4e4).  The sheet here is the
-// live one, already summed, so it is both the source of the per-level terms
-// and the target, and the maximum it reports is raised by hand.  What
+// changed, `Actor::Levelup @00577280` (vtable +0x4e4).  The live sheet is
+// already summed, so it's the source of the per-level terms and a target beside
+// the base one, and the maximum it reports is raised by hand.  What
 // `Levelup` does to the CURRENT hit points isn't traced: they rise by the
 // maximum gained, a RECONSTRUCTION.  Its unarmed-attack refresh
 // (`LevelUpUnarmedAttacks`) isn't ported.
@@ -5839,6 +5845,7 @@ int Scene::GrantExperience(int32_t index, int32_t amount, bool swiftLearner) {
     const Attributes eff = e.attr;
     int32_t hp = 0;
     const int levels = game::GrantExperience(&e.attr, eff, amount, swiftLearner, &hp);
+    game::GrantExperience(&e.base, eff, amount, swiftLearner, nullptr);
     e.xp = e.attr.experience;
     if (levels > 0) {
         e.attr.maxHitPoints += hp;
@@ -5849,6 +5856,27 @@ int Scene::GrantExperience(int32_t index, int32_t amount, bool swiftLearner) {
              e.label.c_str(), e.level, hp, e.attr.skillPoints, e.attr.perksToTake);
     }
     return levels;
+}
+
+void Scene::SetBaseSheet(int32_t index, const Attributes& base) {
+    if (index < 0 || static_cast<size_t>(index) >= m_entities.size()) return;
+    LiveEntity& e = m_entities[static_cast<size_t>(index)];
+    if (!e.isCombatant) return;
+    Attributes summed = base, before = e.base;
+    summed.Derive();
+    before.Derive();
+    // Whatever else is on the live sheet, the armour's effect, stays there.
+    AddSheet(&e.attr, summed, 1);
+    AddSheet(&e.attr, before, -1);
+    std::copy(std::begin(summed.tagged), std::end(summed.tagged), std::begin(e.attr.tagged));
+    std::copy(std::begin(summed.otrait), std::end(summed.otrait), std::begin(e.attr.otrait));
+    e.base = base;
+    e.maxHp = e.attr.maxHitPoints;
+    e.maxAp = e.attr.maxActionPoints;
+    e.hp = std::min(e.hp, e.maxHp);
+    e.ap = std::min(e.ap, static_cast<float>(e.maxAp));
+    e.xp = e.attr.experience;
+    e.level = LevelForExperience(e.attr.experience);
 }
 
 bool Scene::IsPlayerOwned(int32_t index) const {

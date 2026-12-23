@@ -240,6 +240,10 @@ struct RosterMember {
     std::vector<ChemEffect> chems;
     int32_t radPoints = 0, poisonPoints = 0, overdosePoints = 0;
     uint32_t injuries = 0;        // a bit for each `BodyLocation`
+    // The member's own sheet, before what they wear: the `.ent`'s, then what
+    // the missions and the player made of it.  Unset until the first mission.
+    bool hasSheet = false;
+    Attributes sheet;
 };
 
 struct EncounterRoll {

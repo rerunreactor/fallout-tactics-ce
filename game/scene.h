@@ -213,6 +213,9 @@ struct LiveEntity {
     // --- milestone 8: combat -------------------------------------------
     bool isCombatant = false;
     Attributes attr;
+    // The sheet `attr` was summed from: the `.ent`'s, with the levels gained
+    // since and what the player spent on it.  Equipment is only in `attr`.
+    Attributes base;
     WeaponDef weapon;          // in the selected hand (see `handSelected`)
     ArmourDef armour;          // the Armour slot
     bool armourApplied = false;    // its effect is in `attr` (the original's `beenapplied`)
@@ -921,6 +924,9 @@ public:
     int32_t CarryCapacity(const LiveEntity& e) const {
         return e.attr.strength * 25;
     }
+    bool Overdosed(const LiveEntity& e) const {
+        return e.attr.endurance * 15 + 50 < e.overdosePoints;
+    }
     bool IsEncumbered(const LiveEntity& e) const {
         return CarriedWeight(e) > static_cast<float>(CarryCapacity(e));
     }
@@ -978,6 +984,11 @@ public:
     // `Actor::IsWinded @00551b10`.
     static bool IsWinded(const LiveEntity& e) {
         return Hurt(e, kLocTorso) || Hurt(e, kLocGroin);
+    }
+    // `Actor::IsImmobilized @00551bb0`: fallen, or carrying a quarter too much.
+    bool IsImmobilized(const LiveEntity& e) const {
+        return e.knockedDown ||
+               CarriedWeight(e) > static_cast<float>(CarryCapacity(e)) * 1.25f;
     }
     // `Actor::CanRun @00543330`.
     bool CanRun(const LiveEntity& e) const {
@@ -1071,6 +1082,10 @@ public:
     // levels it reaches.  `swiftLearner` is false only for experience the
     // roster already earned.  Returns the levels gained.
     int GrantExperience(int32_t index, int32_t amount, bool swiftLearner = true);
+    // Gives an actor another base sheet, keeping what it wears and its current
+    // hit points: the character screen's Done, and a roster member's own sheet
+    // when a mission starts.
+    void SetBaseSheet(int32_t index, const Attributes& base);
     // A player slot's side: 0 scenery, 1 AI, 2 the human squad.
     int32_t PlayerSlotSide(int32_t playerIndex) const;
 
@@ -1154,9 +1169,6 @@ public:
     void ThinkRadiation();
     void Poison(LiveEntity& e, float amount, bool silent);
     void ThinkPoison(LiveEntity& e);
-    bool Overdosed(const LiveEntity& e) const {
-        return e.attr.endurance * 15 + 50 < e.overdosePoints;
-    }
     std::map<std::string, ConsumableDef> m_consumables;
     // A test hook, for the healing skills: set an actor's hit points.
     bool SetHitPoints(int32_t index, int32_t hp);

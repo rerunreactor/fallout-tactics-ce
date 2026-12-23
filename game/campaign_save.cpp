@@ -483,8 +483,9 @@ void WriteRoster(Writer& w, const CampaignState& s) {
     // healing (`<campaign>` has it too, past what this port reads back), version
     // 6 each member's injuries, version 7 what a running mission's script knows
     // and `<world>` doesn't hold.  Version 8 has the same fields: from it on the
-    // mission's world says what everyone carries.
-    w.Token("<f2ce_roster>", 8);
+    // mission's world says what everyone carries.  Version 9 adds each
+    // member's sheet.
+    w.Token("<f2ce_roster>", 9);
     w.I32(static_cast<int32_t>(s.roster.size()));
     for (const RosterMember& m : s.roster) {
         w.Str(m.entPath);
@@ -510,6 +511,12 @@ void WriteRoster(Writer& w, const CampaignState& s) {
             w.Str(it.spritePath);
             w.I32(it.count);
             w.Str(it.tagName);
+        }
+        w.U8(m.hasSheet ? 1 : 0);
+        if (m.hasSheet) {
+            const std::vector<uint8_t> sheet = WriteAttribs(m.sheet);    // its length comes first
+            w.Bytes(sheet.data(), sheet.size());
+            w.I32(m.sheet.levSincePerk);
         }
     }
     w.StrVec(s.pool);
@@ -590,6 +597,13 @@ bool ReadRoster(Reader& r, CampaignState* s) {
             it.count = r.I32();
             if (v >= 2) it.tagName = r.TaggedString();
             m.inventory.push_back(it);
+        }
+        if (v >= 9 && r.U8() != 0) {
+            const size_t len = static_cast<size_t>(std::max(0, r.I32()));
+            const uint8_t* sheet = r.Take(len);
+            if (sheet == nullptr) return false;
+            m.hasSheet = ReadAttribs(std::vector<uint8_t>(sheet, sheet + len), &m.sheet, false);
+            m.sheet.levSincePerk = r.I32();
         }
         s->roster.push_back(m);
     }
