@@ -384,6 +384,7 @@ public:
     const Style& Styles() const { return m_style; }
     void SetCamera(int64_t x, int64_t y) { m_camX = x; m_camY = y; }
     const Locale& Strings() const { return m_loc; }
+    std::string ItemName(const std::string& displayName) const;
 
     // MILESTONE 16.
     // The wall clock, for the tab double-click, and the keyboard modifiers,
@@ -558,7 +559,6 @@ private:
     // `m_cursors`, and picks one for the current pointer position.
     void LoadCursors();
     std::string PickCursor(Scene* scene);
-    std::string ItemName(const std::string& displayName) const;
 
     std::unique_ptr<ResourceRoot> m_res;
     Style m_style;

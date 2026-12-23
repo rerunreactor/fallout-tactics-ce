@@ -2366,7 +2366,9 @@ void Ui::PackMouseUp(Scene* scene, int32_t x, int32_t y, bool dragged) {
     if (m_drag.fromSlot == 2) Equip(scene, owner, 2, 3);
     else if (item.cls == "Weapon") Equip(scene, owner, m_drag.fromSlot, e.handSelected);
     else if (item.cls == "Armour" || item.cls == "Armor") Equip(scene, owner, m_drag.fromSlot, 2);
-    // Anything else would be used, which the port can't do yet.
+    else if (m_drag.fromSlot >= 3 && !scene->UseItem(owner, m_drag.fromSlot - 3, &why)) {
+        PushMessage(why);
+    }
 }
 
 bool Ui::Equip(Scene* scene, int32_t entity, int32_t from, int32_t to) {

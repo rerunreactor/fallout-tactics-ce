@@ -1531,6 +1531,9 @@ void Scene::Update(int64_t deltaMs) {
             }
             ProcessAnimation(e);
         }
+        for (LiveEntity& e : m_entities) {
+            if (!e.chems.empty() || e.overdosePoints > 0) ThinkChems(e);
+        }
         // MILESTONE 7.  `Actor::DoEngineThink @0056c090` runs ProcessAnimation
         // and then Actor::Move, in that order, so the distance a tick covers is
         // the frame the tick has just switched to.
@@ -7414,6 +7417,271 @@ void Scene::ConsumeHelper(LiveEntity& a, int32_t index) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Food, drink and chems.
+//
+// `Consumable::MaybeUseEntity @005c32c0` heals (or changes whichever attribute
+// the item names), rolls for addiction and starts the first of up to three
+// timed stages; `Consumable::DoGameThink @005c4490` moves on to the next.  A
+// stage's temporary changes end with it, and an addicted user ends in the
+// fourth, withdrawal.
+// ---------------------------------------------------------------------------
+const ConsumableDef* Scene::Consumable(const std::string& entPath) {
+    const auto it = m_consumables.find(entPath);
+    if (it != m_consumables.end()) return &it->second;
+    std::string err;
+    const EntProto* proto = m_protos->Get(entPath, &err);
+    if (proto == nullptr) return nullptr;
+    ConsumableDef d;
+    if (!ReadConsumable(proto->block.esh, &d)) return nullptr;
+    return &(m_consumables[entPath] = d);
+}
+
+const Scene::StatLimits* Scene::StatLimitsFor(const LiveEntity& e) const {
+    const Attributes& a = e.attr;
+    const char* name = a.otrait[kOtHuman]           ? "Human"
+                       : a.otrait[kOtGhoul]         ? "Ghoul"
+                       : a.otrait[kOtMutant]        ? "Mutant"
+                       : a.otrait[kOtDeathclaw]     ? "Deathclaw"
+                       : a.otrait[kOtRobotHumanoid] ? "RobotHumanoid"
+                       : a.otrait[kOtDog]           ? "Dog"
+                                                    : "Critter";
+    const auto it = m_statLimits.find(name);
+    return it == m_statLimits.end() ? nullptr : &it->second;
+}
+
+// `Actor::AddTempBonuses @0056f300` and `RemoveTempBonuses @0056f510`.  The
+// original sums its sheet again from the base and the temporary block.  This
+// port keeps only the summed sheet, so it moves that by the difference.
+void Scene::ChangeStats(LiveEntity& e, const Attributes& delta, float multiplier, int sign,
+                        bool temporary, bool log) {
+    static const char* const kNames[kStatCount] = {"Strength",     "Perception", "Endurance",
+                                                   "Charisma",     "Intelligence", "Agility",
+                                                   "Luck"};
+    const StatLimits* limits = StatLimitsFor(e);
+    int32_t base[kStatCount], before[kStatCount];
+    e.attr.AddStatTerms(-1);
+    for (int i = 0; i < kStatCount; ++i) {
+        int32_t* const stat = e.attr.Stat(i);
+        before[i] = *stat;
+        base[i] = *stat - e.tempApplied[i];
+        const int32_t d =
+            sign * static_cast<int32_t>(static_cast<float>(*delta.Stat(i)) * multiplier);
+        (temporary ? e.tempStats[i] : base[i]) += d;
+        int32_t now = base[i] + e.tempStats[i];
+        if (limits != nullptr && e.tempStats[i] != 0) {
+            now = std::max(limits->lo[i], std::min(limits->hi[i], now));
+        }
+        e.tempApplied[i] = now - base[i];
+        *stat = now;
+    }
+    e.attr.AddStatTerms(1);
+    e.attr.AddDelta(delta, multiplier, sign);
+    // `ActorStatus::ClampActorStatusValues @006094d0`.
+    e.maxHp = std::max(1, e.attr.maxHitPoints);
+    e.maxAp = std::max(1, e.attr.maxActionPoints);
+    e.hp = std::min(e.hp, e.maxHp);
+    e.ap = std::min(e.ap, static_cast<float>(e.maxAp));
+
+    // `LogStatChangeMessage @0062d090`.
+    std::string changes;
+    for (int i = 0; i < kStatCount; ++i) {
+        const int32_t d = *e.attr.Stat(i) - before[i];
+        if (d == 0) continue;
+        changes += (changes.empty() ? " " : ", ") + std::string(kNames[i]) + (d > 0 ? " +" : " ") +
+                   std::to_string(d);
+    }
+    if (log && !changes.empty()) {
+        Logf("%s stats have changed:%s.", e.ShownName().c_str(), changes.c_str());
+    }
+}
+
+// `Actor::AddOverdosePoints @0057c1d0`.  The knockout below the deadly level
+// isn't there, because nobody in this port falls unconscious yet.
+void Scene::AddOverdosePoints(LiveEntity& e, int32_t points) {
+    e.overdosePoints = std::max(0, e.overdosePoints + points);
+    if (points > 0 && Overdosed(e)) {
+        if ((e.attr.endurance + 5) * 20 < e.overdosePoints) {
+            Logf("%s has died from chemical overdose.", e.ShownName().c_str());
+            KillEntity(e, "normal", 0, 1);
+        } else {
+            Logf("%s has taken an overdose.", e.ShownName().c_str());
+            PushStatusFloat(static_cast<int32_t>(&e - m_entities.data()), "ent_overdose", 1500);
+        }
+    }
+    if (e.overdosePoints > 0) {
+        e.nextOverdoseMs = std::max(e.nextOverdoseMs, m_gameTimeMs) + 5000;
+    }
+}
+
+// Starts the first stage from `from` on that the item has, or withdrawal.  False
+// when there is none left.
+bool Scene::StartChemStage(LiveEntity& e, ChemEffect* c, const ConsumableDef& d,
+                           int32_t from) {
+    int32_t s = from;
+    while (s < 3 && !d.stages[s].enabled) ++s;
+    if (s > 3 || (s == 3 && (!c->addicted || !d.stages[3].enabled))) return false;
+    const ConsumableStage& st = d.stages[s];
+    // Chem Resistant halves every stage.  Flower Child and Chem Reliant halve
+    // the withdrawal.
+    int64_t ms = st.durationMs;
+    if (e.attr.otrait[kOtChemResistant]) ms /= 2;
+    if (s == 3 && e.attr.perks[kPerkFlowerChild] > 0) ms /= 2;
+    if (s == 3 && e.attr.otrait[kOtChemReliant]) ms /= 2;
+    c->stage = s;
+    c->nextMs += ms;
+    const float m = c->multiplier[s];
+    ChangeStats(e, st.delta, m, 1, st.temporary);
+    if (!st.temporary) {
+        ChemEffect lasting = *c;
+        lasting.lasting = true;
+        bool changes = st.delta.maxHitPointsBonus != 0;
+        for (int i = 0; i < kStatCount; ++i) changes |= *st.delta.Stat(i) != 0;
+        if (changes) e.chems.push_back(lasting);
+    }
+    // `Actor::AdjustActorStatusBasedOnEffectChangeEtc @0056f250`.
+    e.hp = std::min(e.maxHp, static_cast<int32_t>(static_cast<float>(e.hp) +
+                                                  static_cast<float>(st.hitPoints) * m));
+    e.radPoints = std::max(0, e.radPoints + static_cast<int32_t>(st.radPoints * m));
+    e.poisonPoints = std::max(0, e.poisonPoints + static_cast<int32_t>(st.poisonPoints * m));
+    return true;
+}
+
+bool Scene::UseItem(int32_t entity, int32_t index, std::string* whyNot) {
+    auto fail = [&](const char* why) {
+        if (whyNot) *whyNot = why;
+        return false;
+    };
+    if (entity < 0 || static_cast<size_t>(entity) >= m_entities.size()) return fail("no actor");
+    LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+    if (index < 0 || static_cast<size_t>(index) >= e.inventory.size()) {
+        return fail("nothing there");
+    }
+    const LiveEntity::InvItem item = e.inventory[static_cast<size_t>(index)];
+    const ConsumableDef* def = item.cls == "Consumable" ? Consumable(item.entPath) : nullptr;
+    // Robots, races 20 to 27, take nothing (`FUN_0062cd80`).
+    const int32_t race = RaceIndexOf(e.raceType);
+    if (def == nullptr || e.dead || (race >= 20 && race <= 27)) {
+        return fail("Cannot use that item.");                                 // log_itemNotAllowed
+    }
+    if (m_combatMode != 0) {
+        const float cost = static_cast<float>(ActionTypeCost("useItem"));
+        if (!IsTurnActiveFor(entity)) return fail("Cannot perform that action.");
+        if (e.ap < cost) return fail("Not enough action points.");            // log_badAP
+        e.ap -= cost;
+    }
+    LiveEntity::InvItem& left = e.inventory[static_cast<size_t>(index)];
+    if (left.count > 1) {
+        --left.count;
+    } else {
+        e.inventory.erase(e.inventory.begin() + index);
+    }
+    Logf("%s uses %s.", e.ShownName().c_str(), ItemName(item.displayName).c_str());
+
+    // Whoever has had too much gets nothing out of it.
+    AddOverdosePoints(e, def->overdosePoints);
+    if (e.dead || Overdosed(e)) return true;
+
+    // `Actor::IncreaseAttributeByRange @0056f720`: every point of healing rate
+    // above the first adds a tenth to what heals.
+    const bool heals = def->attribute == "hitPoints";
+    int32_t lo = def->minimum, hi = def->maximum;
+    if (heals) {
+        const int32_t extra = std::max(0, e.attr.healRate * 10 - 10);
+        lo += extra * lo / 100;
+        hi += extra * hi / 100;
+    }
+    int32_t amount = 0;
+    if (hi > 0) {
+        amount = static_cast<int32_t>(
+            m_rng.Gaussian(static_cast<float>(lo), static_cast<float>(hi), 4.0f));
+        amount = std::max(lo, std::min(hi, amount));
+    }
+    if (heals && amount > 0) {
+        e.hp = std::min(e.maxHp, e.hp + amount);
+        if (e.hp < e.maxHp) {
+            Logf("%s was healed for %d hitpoints.", e.ShownName().c_str(), amount);
+        } else {
+            Logf("%s was fully healed.", e.ShownName().c_str());
+        }
+    } else if (def->attribute == "poisonPoints") {
+        e.poisonPoints += amount;
+    }
+
+    ChemEffect c;
+    c.entPath = item.entPath;
+    c.nextMs = m_gameTimeMs;
+    int32_t chance = def->addictionChance;
+    if (e.attr.perks[kPerkFlowerChild] > 0) chance /= 2;
+    if (e.attr.otrait[kOtChemReliant]) chance *= 2;
+    if (e.attr.otrait[kOtChemResistant]) chance /= 2;
+    c.addicted = m_rng.Percentile() - 1 < chance;
+    if (c.addicted) {
+        Logf("%s gained addiction to %s.", e.ShownName().c_str(), ItemName(item.displayName).c_str());
+        PushStatusFloat(entity, "ent_addicted", 1500);
+    }
+    // Psychotic doubles psycho's effect and halves what follows it.
+    if (e.attr.perks[kPerkPsychotic] > 0 && def->stages[3].delta.psychoAddiction > 0) {
+        c.multiplier[0] = 2.0f;
+        c.multiplier[1] = c.multiplier[2] = 0.5f;
+    }
+    if (StartChemStage(e, &c, *def, 0)) e.chems.push_back(c);
+    return true;
+}
+
+void Scene::ThinkChems(LiveEntity& e) {
+    if (e.dead) return;
+    for (size_t i = 0; i < e.chems.size();) {
+        if (e.chems[i].lasting || e.chems[i].nextMs > m_gameTimeMs) {
+            ++i;
+            continue;
+        }
+        ChemEffect c = e.chems[i];
+        const ConsumableDef* def = Consumable(c.entPath);
+        bool more = false;
+        if (def != nullptr) {
+            const ConsumableStage& st = def->stages[c.stage];
+            if (st.temporary) ChangeStats(e, st.delta, c.multiplier[c.stage], -1, true);
+            more = c.stage < 3 && StartChemStage(e, &c, *def, c.stage + 1);
+        }
+        if (more) {
+            e.chems[i] = c;
+        } else {
+            e.chems.erase(e.chems.begin() + static_cast<long>(i));
+        }
+        // RECONSTRUCTION: a super stimpak's price can be the last hit point.
+        if (e.hp <= 0) {
+            KillEntity(e, "normal", 0, 1);
+            return;
+        }
+    }
+    // `Actor::CheckThinkTimers @0056c6a0` and `ApplyOverdoseDamage @0057c400`:
+    // every five seconds a point wears off, and costs a hit point down to the
+    // last one while there are too many.
+    if (e.overdosePoints > 0 && e.nextOverdoseMs < m_gameTimeMs) {
+        AddOverdosePoints(e, -1);
+        if (Overdosed(e)) {
+            if (e.hp > 1) --e.hp;
+            Logf("%s has taken damage from chemical overdose.", e.ShownName().c_str());
+        }
+    }
+}
+
+void Scene::RestoreChems(int32_t entity, const std::vector<ChemEffect>& chems) {
+    if (entity < 0 || static_cast<size_t>(entity) >= m_entities.size()) return;
+    LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+    for (ChemEffect c : chems) {
+        const ConsumableDef* def = Consumable(c.entPath);
+        if (def == nullptr || c.stage < 0 || c.stage > 3) continue;
+        const ConsumableStage& st = def->stages[c.stage];
+        if (c.lasting || st.temporary) {
+            ChangeStats(e, st.delta, c.multiplier[c.stage], 1, st.temporary, false);
+        }
+        c.nextMs += m_gameTimeMs;
+        e.chems.push_back(c);
+    }
+}
+
 bool Scene::SetHitPoints(int32_t index, int32_t hp) {
     if (index < 0 || static_cast<size_t>(index) >= m_entities.size()) return false;
     LiveEntity& e = m_entities[static_cast<size_t>(index)];
@@ -8698,22 +8966,27 @@ bool Scene::LoadRaceTables() {
             out->push_back(r);
         }
     };
+    for (const char* name : {"Critter", "Human", "Mutant", "Deathclaw", "Ghoul",
+                             "RobotHumanoid", "Dog"}) {
+        if (!BraceBlock(text, (std::string("statbase_") + name).c_str(), &body)) continue;
+        // The rows are the lowest, the median and the highest stats.
+        const std::vector<std::string> r = BraceRows(body);
+        if (r.size() < 3) continue;
+        const std::vector<int32_t> lo = Ints(r[0]), hi = Ints(r[2]);
+        if (lo.size() < kStatCount || hi.size() < kStatCount) continue;
+        StatLimits l;
+        std::copy_n(lo.begin(), kStatCount, l.lo);
+        std::copy_n(hi.begin(), kStatCount, l.hi);
+        m_statLimits[name] = l;
+    }
     rows("punch_table", &m_punchTable);
     rows("kick_table", &m_kickTable);
     return !m_punchTable.empty();
 }
 
-std::string Scene::UnarmedEntityFor(const std::string& race, const Attributes& a, int32_t level,
-                                    bool kick) const {
-    const std::vector<UnarmedRow>& table = kick ? m_kickTable : m_punchTable;
-    const std::vector<std::string>& names = kick ? m_kickEnts : m_punchEnts;
-    if (table.empty() || names.empty()) return std::string();
-    int32_t raceIndex = -1;
+int32_t Scene::RaceIndexOf(const std::string& race) const {
     for (size_t i = 0; i < m_raceNames.size(); ++i) {
-        if (IEq(race, m_raceNames[i].c_str())) {
-            raceIndex = static_cast<int32_t>(i);
-            break;
-        }
+        if (IEq(race, m_raceNames[i].c_str())) return static_cast<int32_t>(i);
     }
     // An actor whose `.ent` states no `Race Type` takes the property's
     // compile-time default, which is not in any dump -- but the shipped data
@@ -8724,7 +8997,15 @@ std::string Scene::UnarmedEntityFor(const std::string& race, const Attributes& a
     // BOS as RaceIndex 0.  So the default is index 0, and without it a recruit
     // has no punch and no kick, which is exactly the "no weapons, cannot attack
     // back" the player reported.
-    if (raceIndex < 0 && race.empty()) raceIndex = 0;
+    return race.empty() ? 0 : -1;
+}
+
+std::string Scene::UnarmedEntityFor(const std::string& race, const Attributes& a, int32_t level,
+                                    bool kick) const {
+    const std::vector<UnarmedRow>& table = kick ? m_kickTable : m_punchTable;
+    const std::vector<std::string>& names = kick ? m_kickEnts : m_punchEnts;
+    if (table.empty() || names.empty()) return std::string();
+    const int32_t raceIndex = RaceIndexOf(race);
     // "No race set for entity %s" / "Unable to find race %s in race table" are
     // the original's own two errors here; both return -1.
     if (raceIndex < 0) return std::string();

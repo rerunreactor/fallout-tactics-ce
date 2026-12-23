@@ -531,19 +531,8 @@ void Attributes::Derive() {
     if (otrait[kOtDoAdrenalineRush]) strength += perks[kPerkAdrenalineRush];
     // (the race stat limits `FUN_00626e10(traits.race)` clamps to are a table
     // this port does not read; no shipped sheet is outside them.)
-    maxCarryWeight += strength * 25;
-    criticalChance += luck;
-    maxActionPoints += agility / 2;
-    healRate += std::max(0, (endurance - 3) / 3);
-    maxHitPoints += endurance * 2 + strength;
-    if (!otrait[kOtFastMetabolism]) {
-        radResist += endurance * 2;
-        poisonResist += endurance * 5;
-    }
-    if (!otrait[kOtKamikaze]) armorClass += agility;
     if (otrait[kOtDoHthEvade]) armorClass += (perks[kPerkHthEvade] * skills[kSkillUnarmed]) / 8;
     armorClass += bonusAc;
-    meleeDamage += std::max(0, strength - (otrait[kOtDomesticated] ? 10 : 6));
     if (otrait[kOtDoDieHard]) {
         for (int i = 0; i < kDamageTypeCount; ++i) resist[i] += perks[kPerkDieHard] * 10;
         radResist += perks[kPerkDieHard] * 10;
@@ -556,33 +545,77 @@ void Attributes::Derive() {
         perception += d;
     }
 
-    // `Skills::AddStatBonusesToSkills @ 0060f320`, the
-    // last line of the sum: the SPECIAL term for each of the eighteen, then a
-    // flat +20 for every tag.
-    skills[kSkillSmallGuns] += agility * 4;
-    skills[kSkillBigGuns] += agility * 2;
-    skills[kSkillEnergyWeapons] += agility * 2;
-    skills[kSkillUnarmed] += (strength + agility) * 2;
-    skills[kSkillMeleeWeapons] += (strength + agility) * 2;
-    skills[kSkillThrowing] += agility * 4;
-    skills[kSkillFirstAid] += (perception + intelligence) * 2;
-    skills[kSkillDoctor] += perception + intelligence;
-    skills[kSkillSneak] += agility * 3;
-    skills[kSkillLockpick] += perception + agility;
-    skills[kSkillSteal] += agility * 3;
-    skills[kSkillTraps] += perception + agility;
-    skills[kSkillScience] += intelligence * 4;
-    skills[kSkillRepair] += intelligence * 3;
-    skills[kSkillPilot] += (perception + agility) * 2;
-    skills[kSkillBarter] += charisma * 4;
-    skills[kSkillGambling] += luck * 3 + intelligence * 2;
-    skills[kSkillOutdoorsman] += (endurance + intelligence) * 2;
+    AddStatTerms(1);
+    // Last, a flat +20 for every tag.
     for (int i = 0; i < kSkillCount; ++i) {
         if (tagged[i]) skills[i] += 20;
     }
 
     if (maxActionPoints < 1) maxActionPoints = 1;
     if (maxHitPoints < 1) maxHitPoints = 1;
+}
+
+void Attributes::AddStatTerms(int sign) {
+    maxCarryWeight += sign * strength * 25;
+    criticalChance += sign * luck;
+    maxActionPoints += sign * (agility / 2);
+    healRate += sign * std::max(0, (endurance - 3) / 3);
+    maxHitPoints += sign * (endurance * 2 + strength);
+    if (!otrait[kOtFastMetabolism]) {
+        radResist += sign * endurance * 2;
+        poisonResist += sign * endurance * 5;
+    }
+    if (!otrait[kOtKamikaze]) armorClass += sign * agility;
+    meleeDamage += sign * std::max(0, strength - (otrait[kOtDomesticated] ? 10 : 6));
+
+    // `Skills::AddStatBonusesToSkills @ 0060f320`: the SPECIAL term for each of
+    // the eighteen.
+    skills[kSkillSmallGuns] += sign * agility * 4;
+    skills[kSkillBigGuns] += sign * agility * 2;
+    skills[kSkillEnergyWeapons] += sign * agility * 2;
+    skills[kSkillUnarmed] += sign * (strength + agility) * 2;
+    skills[kSkillMeleeWeapons] += sign * (strength + agility) * 2;
+    skills[kSkillThrowing] += sign * agility * 4;
+    skills[kSkillFirstAid] += sign * (perception + intelligence) * 2;
+    skills[kSkillDoctor] += sign * (perception + intelligence);
+    skills[kSkillSneak] += sign * agility * 3;
+    skills[kSkillLockpick] += sign * (perception + agility);
+    skills[kSkillSteal] += sign * agility * 3;
+    skills[kSkillTraps] += sign * (perception + agility);
+    skills[kSkillScience] += sign * intelligence * 4;
+    skills[kSkillRepair] += sign * intelligence * 3;
+    skills[kSkillPilot] += sign * (perception + agility) * 2;
+    skills[kSkillBarter] += sign * charisma * 4;
+    skills[kSkillGambling] += sign * (luck * 3 + intelligence * 2);
+    skills[kSkillOutdoorsman] += sign * (endurance + intelligence) * 2;
+}
+
+int32_t* Attributes::Stat(int i) {
+    int32_t* const stats[kStatCount] = {&strength,     &perception, &endurance, &charisma,
+                                        &intelligence, &agility,    &luck};
+    return stats[i];
+}
+
+void Attributes::AddDelta(const Attributes& d, float multiplier, int sign) {
+    auto add = [&](int32_t* dst, int32_t v) {
+        *dst += sign * static_cast<int32_t>(static_cast<float>(v) * multiplier);
+    };
+    add(&maxHitPoints, d.maxHitPointsBonus);
+    add(&maxActionPoints, d.maxActionPointsBonus);
+    add(&maxCarryWeight, d.maxCarryWeight);
+    add(&radResist, d.radResist);
+    add(&poisonResist, d.poisonResist);
+    add(&armorClass, d.armorClass);
+    add(&criticalChance, d.criticalChance);
+    add(&fallover, d.fallover);
+    add(&healRate, d.healRate);
+    add(&meleeDamage, d.meleeDamage);
+    add(&bonusDamage, d.bonusDamage);
+    for (int i = 0; i < kDamageTypeCount; ++i) {
+        add(&thresh[i], d.thresh[i]);
+        add(&resist[i], d.resist[i]);
+    }
+    for (int i = 0; i < kSkillCount; ++i) add(&skills[i], d.skills[i]);
 }
 
 namespace {
@@ -674,6 +707,7 @@ bool ReadAttribsBinary(const std::vector<uint8_t>& payload, Attributes* out, boo
     }
     // Then the perks' ranks, as int32 again: 111 of them, the last ten unused.
     for (int i = 0; i < kPerkCount; ++i) put(out->perks[i], get(76 + i));
+    put(out->psychoAddiction, get(190));
     return true;
 }
 
@@ -926,6 +960,43 @@ bool ReadSlotEntity(const Esh& owner, const std::string& slot, ft::EntityBlock* 
     ft::Reader r(p->payload.data() + 4, static_cast<size_t>(innerLength));
     std::string err;
     return out->Read(r, &err);
+}
+
+bool ReadConsumable(const Esh& esh, ConsumableDef* out) {
+    static const char* const kStage[4] = {"Primary", "Secondary", "Final", "Addiction"};
+    std::string err;
+    esh.GetString("Display Name", &out->displayName);
+    esh.GetString("Effected Attribute", &out->attribute);
+    esh.GetInt("Minimum", &out->minimum);
+    esh.GetInt("Maximum", &out->maximum);
+    esh.GetInt("ChanceOfAddiction", &out->addictionChance);
+    esh.GetInt("Overdose Points", &out->overdosePoints);
+    for (int i = 0; i < 4; ++i) {
+        ConsumableStage& st = out->stages[i];
+        // A sheet of deltas: what isn't in it changes nothing.
+        for (int k = 0; k < kStatCount; ++k) *st.delta.Stat(k) = 0;
+        const std::string name = i < 3 ? "Effect[" + std::to_string(i) + "] " : "Addiction ";
+        esh.GetBool((name + "Enabled").c_str(), &st.enabled);
+        int32_t n = 0;
+        std::string unit = "Minutes";
+        esh.GetInt((name + "Duration").c_str(), &n);
+        esh.GetString((name + "Duration Type").c_str(), &unit);
+        // `ComputeConsumableUseDurationTicks @005c5b50`: a minute is a minute of
+        // the game clock, and an hour is a third of one.
+        st.durationMs = unit == "Minutes" ? n * int64_t{60000} : n * int64_t{3600000} / 3;
+        Esh block;
+        if (esh.GetNested((std::string(kStage[i]) + " Effect").c_str(), &block, &err)) {
+            block.GetBool("Temporary Effect", &st.temporary);
+            ReadAttributes(block, &st.delta, false);
+        }
+        Esh status;
+        if (esh.GetNested((std::string(kStage[i]) + " Status Effect").c_str(), &status, &err)) {
+            status.GetInt("hitPoints", &st.hitPoints);
+            status.GetInt("radPoints", &st.radPoints);
+            status.GetInt("poisonPoints", &st.poisonPoints);
+        }
+    }
+    return true;
 }
 
 bool ReadArmour(const Esh& esh, ArmourDef* out) {

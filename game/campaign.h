@@ -40,6 +40,7 @@
 #include <string>
 #include <vector>
 
+#include "combat.h"
 #include "esh.h"
 
 namespace game {
@@ -233,6 +234,9 @@ struct RosterMember {
     int32_t ammo = 0;
     std::vector<RosterItem> inventory;
     bool inSquad = false;         // one of the six deployed
+    // Chems still at work, with `nextMs` the time each stage has left.
+    std::vector<ChemEffect> chems;
+    int32_t radPoints = 0, poisonPoints = 0, overdosePoints = 0;
 };
 
 struct EncounterRoll {

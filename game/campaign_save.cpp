@@ -522,8 +522,9 @@ void WriteCampaignSection(Writer& w, const CampaignState& s) {
 // The roster and the rest of the runtime state the `<campaign>` block has no
 // field for.  Written under this port's own tag; see the header comment.
 void WriteRoster(Writer& w, const CampaignState& s) {
-    // Version 2 adds each pack item's Tag Name, version 3 the completed missions.
-    w.Token("<f2ce_roster>", 3);
+    // Version 2 adds each pack item's Tag Name, version 3 the completed missions,
+    // version 4 the chems at work in each member.
+    w.Token("<f2ce_roster>", 4);
     w.I32(static_cast<int32_t>(s.roster.size()));
     for (const RosterMember& m : s.roster) {
         w.Str(m.entPath);
@@ -565,6 +566,20 @@ void WriteRoster(Writer& w, const CampaignState& s) {
     w.F32(static_cast<float>(s.destY));
     w.U32(s.rng);
     w.StrVec(s.completed);
+    for (const RosterMember& m : s.roster) {
+        w.I32(m.radPoints);
+        w.I32(m.poisonPoints);
+        w.I32(m.overdosePoints);
+        w.I32(static_cast<int32_t>(m.chems.size()));
+        for (const ChemEffect& c : m.chems) {
+            w.Str(c.entPath);
+            w.I32(c.stage);
+            w.U8(c.lasting ? 1 : 0);
+            w.U8(c.addicted ? 1 : 0);
+            for (const float f : c.multiplier) w.F32(f);
+            w.I64(c.nextMs);
+        }
+    }
 }
 
 bool ReadRoster(Reader& r, CampaignState* s) {
@@ -630,6 +645,25 @@ bool ReadRoster(Reader& r, CampaignState* s) {
     if (v >= 3) {
         const int32_t nc = r.I32();
         for (int32_t i = 0; i < nc && !r.Failed(); ++i) s->completed.push_back(r.TaggedString());
+    }
+    if (v >= 4) {
+        for (RosterMember& m : s->roster) {
+            m.radPoints = r.I32();
+            m.poisonPoints = r.I32();
+            m.overdosePoints = r.I32();
+            const int32_t nc = r.I32();
+            for (int32_t i = 0; i < nc && !r.Failed(); ++i) {
+                ChemEffect c;
+                c.entPath = r.TaggedString();
+                c.stage = r.I32();
+                c.lasting = r.U8() != 0;
+                c.addicted = r.U8() != 0;
+                for (float& f : c.multiplier) f = static_cast<float>(f32());
+                const uint32_t lo = r.U32(), hi = r.U32();
+                c.nextMs = static_cast<int64_t>(lo | (static_cast<uint64_t>(hi) << 32));
+                m.chems.push_back(c);
+            }
+        }
     }
     return !r.Failed();
 }

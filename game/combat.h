@@ -215,6 +215,9 @@ struct Attributes {
     bool tagged[kSkillCount] = {false};
     bool otrait[kOTraitCount] = {false};
 
+    // `Chems/psychoAddiction`, which marks a chem as psycho.
+    int32_t psychoAddiction = 0;
+
     // Each perk's rank, by `PerkId`.  Most perks did their work when they were
     // taken, on the numbers above; docs/status.md lists the ones the port's
     // rules read.
@@ -234,7 +237,18 @@ struct Attributes {
     // of; only `Current Attributes` (the live hit points and action points) is
     // read back as a stored value.  Called once, on the sheet as read.
     void Derive();
+    // `SumFinalAttributes`' terms that follow the seven stats, added or (sign -1)
+    // taken away.
+    void AddStatTerms(int sign);
+    // The seven stats in the original's order: strength, perception, endurance,
+    // charisma, intelligence, agility, luck.
+    int32_t* Stat(int i);
+    const int32_t* Stat(int i) const { return const_cast<Attributes*>(this)->Stat(i); }
+    // `Derived::AddMultipliedDerived` and `Skills::AddMultipliedSkills`: the
+    // derived numbers and skills of `d`, a sheet of deltas as read.
+    void AddDelta(const Attributes& d, float multiplier, int sign);
 };
+constexpr int kStatCount = 7;
 
 // MILESTONE 25.  The experience ladder and the levelled-actor grant.
 //
@@ -361,6 +375,37 @@ struct WeaponDef {
     bool IsMelee() const;      // Weapon::IsMeleeAttack @ 005d9260
     bool IsUnarmed() const;    // Weapon::IsUnarmedAttack @ 005d9210
     int32_t ModeIndexByName(const std::string& name) const;
+};
+
+// A `Consumable`: food, drink or a chem.  What `Consumable::MaybeUseEntity
+// @005c32c0` reads of it.  Stages 0 to 2 follow each other, and stage 3 is the
+// withdrawal of an addicted user.
+struct ConsumableStage {
+    bool enabled = true;
+    bool temporary = true;        // "Temporary Effect"
+    int64_t durationMs = 0;
+    Attributes delta;
+    int32_t hitPoints = 0, radPoints = 0, poisonPoints = 0;
+};
+struct ConsumableDef {
+    std::string displayName;
+    std::string attribute = "hitPoints";   // "Effected Attribute"
+    int32_t minimum = 0, maximum = 0;
+    int32_t addictionChance = 0;
+    int32_t overdosePoints = 0;
+    ConsumableStage stages[4];
+};
+bool ReadConsumable(const Esh& esh, ConsumableDef* out);
+
+// A consumable at work in somebody.  In the original this is the `Consumable`
+// entity itself, attached to its user.
+struct ChemEffect {
+    std::string entPath;
+    int32_t stage = 0;        // 0 to 2, or 3 for withdrawal
+    bool lasting = false;     // a permanent change, kept so it can be made again
+    bool addicted = false;
+    float multiplier[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    int64_t nextMs = 0;       // game clock, when the stage ends
 };
 
 struct ArmourDef {

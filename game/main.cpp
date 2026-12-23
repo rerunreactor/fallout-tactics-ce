@@ -955,6 +955,30 @@ void RunOrders() {
             std::printf("frame %lld: skill %s by %d on %d: %s%s\n", (long long)g.frameNo,
                         skill.c_str(), who, target, ok ? "ok " : "refused ", why.c_str());
             if (g.uiOn && g.ui.Ready() && !why.empty()) g.ui.PushMessage(why);
+        } else if (what == "use-item") {
+            int32_t who = -1, item = -1;
+            std::sscanf(arg.c_str(), "%d,%d", &who, &item);
+            std::string why;
+            const bool ok = g.scenep->UseItem(who, item, &why);
+            std::printf("frame %lld: use-item %d by %d: %s\n", (long long)g.frameNo, item, who,
+                        ok ? "ok" : why.c_str());
+        } else if (what == "game-time") {
+            // Moves the game clock on, for what takes hours: chems, say.
+            g.scenep->AdvanceGameTime(std::atoll(arg.c_str()) * 1000);
+            std::printf("frame %lld: game clock at %lld s\n", (long long)g.frameNo,
+                        (long long)(g.scenep->GameTimeMs() / 1000));
+        } else if (what == "sheet") {
+            const int32_t who = static_cast<int32_t>(std::atoll(arg.c_str()));
+            const LiveEntity& e = g.scenep->Entities()[static_cast<size_t>(who)];
+            const Attributes& t = e.attr;
+            std::printf("frame %lld: sheet %d: stats %d %d %d %d %d %d %d hp %d/%d ap %d ac %d "
+                        "carry %d resist %d radiation %d guns %d firstaid %d | radiation %d "
+                        "poison %d overdose %d chems %zu\n",
+                        (long long)g.frameNo, who, t.strength, t.perception, t.endurance,
+                        t.charisma, t.intelligence, t.agility, t.luck, e.hp, e.maxHp, e.maxAp,
+                        t.armorClass, t.maxCarryWeight, t.resist[0], t.radResist,
+                        t.skills[game::kSkillSmallGuns], t.skills[game::kSkillFirstAid],
+                        e.radPoints, e.poisonPoints, e.overdosePoints, e.chems.size());
         } else if (what == "loot-take") {
             // One row of the open loot window's left list into the actor's own.
             const int32_t idx = static_cast<int32_t>(std::atoll(arg.c_str()));
@@ -1248,6 +1272,14 @@ RosterMember* RosterMemberFor(const LiveEntity& e) {
     return nullptr;
 }
 
+void BringChems(const RosterMember& m, int32_t entity) {
+    LiveEntity& e = g.scenep->EntitiesMut()[static_cast<size_t>(entity)];
+    e.radPoints = m.radPoints;
+    e.poisonPoints = m.poisonPoints;
+    e.overdosePoints = m.overdosePoints;
+    g.scenep->RestoreChems(entity, m.chems);
+}
+
 // Copy the roster's carried state onto the entities the map just spawned.
 void ApplyRosterToScene() {
     const std::vector<std::string> deployed = g.camp.DeployedPaths();
@@ -1263,6 +1295,7 @@ void ApplyRosterToScene() {
             g.scenep->GrantExperience(squad[i], m.xp - e.attr.experience, false);
             e.xp = e.attr.experience;
             e.level = game::LevelForExperience(e.attr.experience);
+            BringChems(m, squad[i]);
             if (m.maxHp > 0) {
                 e.hp = std::max(1, std::min(m.hp, e.maxHp));
             } else {
@@ -1304,6 +1337,7 @@ void ApplyRosterToRestoredSquad() {
         }
         e.xp = e.attr.experience;
         e.level = game::LevelForExperience(e.attr.experience);
+        BringChems(*m, idx);
         if (!e.dead && m->hp > 0) e.hp = std::min(m->hp, e.maxHp);
         std::string why;
         for (const RosterItem& it : m->inventory) {
@@ -1332,6 +1366,11 @@ void HarvestSquadIntoRoster() {
         m.hand2 = e.weapon2.valid ? e.weapon2.path : std::string();
         m.armour = e.armour.path;
         m.ammo = e.ammo;
+        m.radPoints = e.radPoints;
+        m.poisonPoints = e.poisonPoints;
+        m.overdosePoints = e.overdosePoints;
+        m.chems = e.chems;
+        for (ChemEffect& c : m.chems) c.nextMs -= g.scenep->GameTimeMs();
         m.inventory.clear();
         for (const LiveEntity::InvItem& it : e.inventory) {
             RosterItem r;
@@ -1754,6 +1793,7 @@ void MissionStarted() {
             if (loc.Has(key)) e.name = loc.Get(key);
             else if (e.tag.empty()) e.name = e.displayName;
         }
+        g.scenep->SetItemNames([](const std::string& n) { return g.ui.ItemName(n); });
     }
     if (g.scenep->Selected() < 0) {
         const std::vector<int32_t>& sq = g.scenep->Squad();
@@ -3472,6 +3512,9 @@ void Usage() {
                  "  --hurt N:i,<hp>                        set i's hit points        [test]\n"
                  "  --cursor N:i | N:x,y                   name the cursor over an entity\n"
                  "  --loot-take N:i / --loot-put N:i       move a row between the loot halves\n"
+                 "  --use-item N:e,i                       e eats, drinks or takes pack item i\n"
+                 "  --game-time N:s                        move the game clock on by s seconds\n"
+                 "  --sheet N:e                            print e's stats and condition\n"
                  "  --loot-all N:1  --loot-close N:1       TAKE ALL / close the loot window\n"
                  "  --loot-dump                            containers, corpses, ground items\n"
                  "  --entity-dump [substr]                 the raw <entity_file> slot table\n"
@@ -3753,7 +3796,8 @@ static int RunGame(int argc, char** argv) {
         } else if (a == "--attack" || a == "--mode" || a == "--turnbased" ||
                    a == "--endturn" || a == "--seed-at" || a == "--place" ||
                    a == "--hittest" || a == "--use" || a == "--loot-take" ||
-                   a == "--loot-put" || a == "--loot-all" || a == "--loot-close") {
+                   a == "--loot-put" || a == "--loot-all" || a == "--loot-close" ||
+                   a == "--use-item" || a == "--game-time" || a == "--sheet") {
             const std::string v = next(a.c_str());
             const size_t c = v.find(':');
             if (c == std::string::npos) {
