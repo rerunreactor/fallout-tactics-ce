@@ -1313,12 +1313,11 @@ void Ui::DrawLoot(Scene* scene, Canvas* c) {
         }
         m_style.medium.DrawAligned(c, r.x0 + 32, r.y0 + 36, r.x0 + 170, r.y0 + 60,
                                    box.ShownName(), m_style.buttonText, 2);
-        m_style.lite.DrawAligned(c, r.x0 + 32, r.y0 + 62, r.x0 + 170, r.y0 + 78,
-                                 box.isContainer ? m_loc.Get("ent_isLocked").empty()
-                                                       ? std::string("Container")
-                                                       : std::string("Container")
-                                                 : (box.dead ? std::string("Corpse")
-                                                             : std::string("Item")),
+        const char* what = box.isContainer       ? "Container"
+                           : box.dead            ? "Corpse"
+                           : scene->LootIsSteal() ? ""
+                                                  : "Item";
+        m_style.lite.DrawAligned(c, r.x0 + 32, r.y0 + 62, r.x0 + 170, r.y0 + 78, what,
                                  m_style.windowText, 2);
         if (box.isContainer && box.maxWeight > 0) {
             // `Container.maxweight` -- the one weight limit the game enforces
@@ -1329,8 +1328,9 @@ void Ui::DrawLoot(Scene* scene, Canvas* c) {
                                      m_style.windowText, 2);
         }
     }
-    // `equipMenu_takeAll` at (42, 432).
-    {
+    // `equipMenu_takeAll` at (42, 432).  `WSteal::WSteal @004d9a60`, the same
+    // panel over a living mark, builds the list and the picture but no button.
+    if (!scene->LootIsSteal()) {
         const Art* up = Res()->Image("gui/btn/med_up.zar");
         m_lootTakeAll.x0 = r.x0 + 42;
         m_lootTakeAll.y0 = r.y0 + 432;
@@ -2261,15 +2261,12 @@ bool Ui::MouseUp(Scene* scene, int32_t x, int32_t y, bool right) {
             (void)dummy;
             if (dropSide < 0) {
                 // A drop anywhere in the other half's column still counts.
-                const Rect ref = m_lootTakeAll;
-                dropSide = x >= ref.x0 + 400 ? 1 : 0;
+                dropSide = x >= Modal(800, 472).x0 + 400 ? 1 : 0;
             }
             if (dropSide == fromSide) return true;   // dropped back on itself
         }
-        const int32_t from = fromSide == 0 ? scene->LootTarget() : scene->LootActor();
-        const int32_t to = fromSide == 0 ? scene->LootActor() : scene->LootTarget();
         std::string why;
-        if (!scene->TransferItem(from, to, row, 0, &why)) PushMessage(why);
+        if (!scene->LootTransfer(fromSide == 0, row, 0, &why)) PushMessage(why);
         return true;
     }
     if (!wasDragging) {

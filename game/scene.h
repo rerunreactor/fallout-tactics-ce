@@ -832,7 +832,15 @@ public:
     // ("None", "Inv", "Char", "Loot", ...); main.cpp reports it every frame.
     void SetOpenGui(const std::string& name) { m_openGui = name; }
     const std::string& OpenGui() const { return m_openGui; }
+    // `steal`: over a living mark, where every item moved is an attempt.
+    void OpenLoot(int32_t target, int32_t actor, bool steal = false);
+    bool LootIsSteal() const { return m_lootSteal; }
     void CloseLoot();
+    // An item dragged across the loot window: item `index` of the target's
+    // when `fromTarget`, or else of the actor's.
+    bool LootTransfer(bool fromTarget, int32_t index, int32_t count, std::string* whyNot);
+    bool AttemptSteal(int32_t thief, int32_t mark, int32_t index, int32_t count, bool plant,
+                      std::string* whyNot);
     // Move item `index` of `from`'s inventory into `to`'s, `count` of them
     // (0 = the whole stack).  `Inventory::AddToInventory @005b4030` merges into
     // a matching stack (`Collectable::MergeEntities @005c1910`) and
@@ -1361,6 +1369,7 @@ private:
     int32_t m_lootTarget = -1;
     std::string m_openGui = "None";
     int32_t m_lootActor = -1;
+    bool m_lootSteal = false;
 
     World m_world;
     std::string m_misPath;
