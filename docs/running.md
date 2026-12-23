@@ -226,7 +226,7 @@ Some values need explaining:
 | `--loot-take N:i`, `--loot-put N:i` | Take item `i` of the other side, or put item `i` of the actor's there. |
 | `--use-item N:e,i` | Entity `e` eats, drinks or takes item `i` of its pack. |
 | `--game-time N:s` | Move the game clock on by `s` seconds, for effects that last hours. |
-| `--sheet N:e` | Print entity `e`'s stats, hit points, radiation, poison and overdose. |
+| `--sheet N:e` | Print entity `e`'s stats, hit points, radiation, poison, overdose and place. |
 | `--loot-all N:1`, `--loot-close N:1` | The loot window's take-all button; close the window. |
 | `--sentry N:i,off\|scout\|on` | A squad member's sentry mode. |
 | `--vehicle N:<verb>:<args>` | `mount:actor,vehicle`, `dismount:actor[,x,z]`, `drive:vehicle,x,z[,run]`, `queue:vehicle,x,z[,run]` (a further point after the current one) or `fire:vehicle,target`. |

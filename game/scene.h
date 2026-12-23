@@ -370,7 +370,8 @@ struct LiveEntity {
     int32_t tempStats[kStatCount] = {0};
     int32_t tempApplied[kStatCount] = {0};
     int32_t radPoints = 0, poisonPoints = 0, overdosePoints = 0;
-    int64_t nextOverdoseMs = 0;
+    int32_t radLevel = 0;     // 0 to 5, from `radPoints`; its penalties are in the sheet
+    int64_t nextOverdoseMs = 0, nextPoisonMs = 0;
 
     // --- MILESTONE 17: looting -------------------------------------------
     // `Container` (`Container::Container @005ab1e0`), whose `.ent` properties
@@ -1101,6 +1102,14 @@ public:
                         int32_t from);
     void AddOverdosePoints(LiveEntity& e, int32_t points);
     void ThinkChems(LiveEntity& e);
+    // What happens to one of the player's own, told in the log or over them.
+    void EventLog(const LiveEntity& e, const char* fmt, int32_t amount = 0);
+    void EventFloat(const LiveEntity& e, const char* key);
+    void Radiate(LiveEntity& e, float amount);
+    void AdjustRadLevel(LiveEntity& e, bool log);
+    void ThinkRadiation();
+    void Poison(LiveEntity& e, float amount, bool silent);
+    void ThinkPoison(LiveEntity& e);
     bool Overdosed(const LiveEntity& e) const {
         return e.attr.endurance * 15 + 50 < e.overdosePoints;
     }
@@ -1471,6 +1480,13 @@ private:
         int32_t lo[kStatCount], hi[kStatCount];
     };
     std::function<std::string(const std::string&)> m_itemNames;
+    // The map's `Radiation` entities: each irradiates everyone within its radius.
+    struct RadiationZone {
+        float pos[3] = {0, 0, 0};
+        float radius = 10.0f, level = 1.0f;   // `InitDefaultEntityFields @0059e7a0`
+    };
+    std::vector<RadiationZone> m_radiationZones;
+    int64_t m_nextRadiationMs = 0;
     std::map<std::string, StatLimits> m_statLimits;
     const StatLimits* StatLimitsFor(const LiveEntity& e) const;
     int32_t RaceIndexOf(const std::string& race) const;

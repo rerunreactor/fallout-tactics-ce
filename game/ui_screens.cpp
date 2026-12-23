@@ -2815,8 +2815,12 @@ void Ui::DrawSpeech(Scene* scene, Canvas* c) {
     // the bare word otherwise; the capture's is "Detected".
     for (const Scene::StatusFloat& s : scene->StatusFloats()) {
         if (s.entity < 0 || s.entity >= static_cast<int32_t>(ents.size())) continue;
-        DrawFloatingText(c, ents[static_cast<size_t>(s.entity)], m_loc.Get(s.text), 0xFFFFFF,
-                         "status");
+        const std::string& raw = m_loc.Get(s.text);
+        // The words for poison come in red and green (`<Cr>`, `<Cg>`).
+        const uint32_t rgb = raw.compare(0, 4, "<Cr>") == 0   ? 0xFF0000
+                             : raw.compare(0, 4, "<Cg>") == 0 ? 0x00FF00
+                                                              : 0xFFFFFF;
+        DrawFloatingText(c, ents[static_cast<size_t>(s.entity)], HelpText(s.text), rgb, "status");
     }
     c->SetClip(0, 0, m_W, m_H);
 }
