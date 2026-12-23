@@ -98,6 +98,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - `fotgame` reads and writes the original's `.sav` container, header and campaign block.
 - Saves written by the original load in `fotgame`, apart from their mission script state (see [Saves](#saves-1) under Approximations).
 - Mission worlds are written in the original's layout. A shipped save's mission world re-emits byte for byte.
+- Loading a save made during a mission, from the title menu or the in-mission menu, goes back into that mission.
 
 ### Sound
 
