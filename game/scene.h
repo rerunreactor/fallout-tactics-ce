@@ -715,6 +715,9 @@ public:
     // `UpdateWorldZonesTimeAndAmbientSound @004fd4e0` -- the ambient beds and
     // the mission's music.
     void UpdateAmbient(int64_t deltaMs);
+    void EnableAmbient(AmbientSound& a, bool on);
+    int64_t NextAmbientMs(const AmbientSound& a);
+    int64_t m_ambientAccumMs = 0;
     void StartMissionMusic();
     void DisableAI() { m_aiEnabled = false; }
     // --- verification harness ---------------------------------------------

@@ -835,6 +835,15 @@ void Audio::SetSourceVolume(int source, int percent) {
     if (m_deviceOpen) SDL_UnlockAudioDevice(m_devId);
 }
 
+void Audio::StopSource(int source) {
+    Source* s = FindSource(source);
+    if (s == nullptr) return;
+    if (m_deviceOpen) SDL_LockAudioDevice(m_devId);
+    StopSample(*s);
+    m_sources.erase(m_sources.begin() + (s - m_sources.data()));
+    if (m_deviceOpen) SDL_UnlockAudioDevice(m_devId);
+}
+
 void Audio::MoveSources(const std::function<bool(int source, float pos[3])>& where) {
     if (m_deviceOpen) SDL_LockAudioDevice(m_devId);
     for (Source& s : m_sources) {

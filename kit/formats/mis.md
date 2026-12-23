@@ -372,10 +372,10 @@ Read by `LoadAmbientSoundSection@004dd0b0`. The field order was read from the da
 | u8 | `_looping` | |
 | i32, i32 | `_minTime`, `_maxTime` | Seconds between plays. |
 | i32 | `_timeOfDay` | Only 0 and 4 occur. We read 4 as night. |
-| 17 bytes | unknown | 0 in every shipped record. |
+| i32, u8, i32, f32, i32 | running state | How it's fading, whether it's on, its volume, when it next plays and the time of day. 0 in every shipped record. |
 | u8 | `_notTimeOfDay` | |
 | string | `_zone` | Names a `<world_zone>`. |
-| u32, then that many strings | `_overrideZone` | |
+| u32, then that many strings | `_overrideZone` | Silent while the view is in one of these zones (`UpdateZoneTriggerEnabledState@004dcd50`). |
 
 **The music block** comes right after the last `<ambientSound>`, with no tag:
 

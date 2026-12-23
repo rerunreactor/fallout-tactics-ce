@@ -10245,13 +10245,30 @@ void Scene::FrameEventSound(LiveEntity& e, int opcode) {
     }
 }
 
-// `UpdateWorldZonesTimeAndAmbientSound @004fd4e0`: a
-// per-tick pass over the world's zones that runs `MaybePlayRandomAmbientSound`
-// for each, then `UpdateCombatMusicState`.  The zone/time-of-day selector
-// `FUN_004dccf0` and `UpdateCombatMusicState` are both call-site-only in the
-// dumps, so the phase test and the combat switch below are RECONSTRUCTIONS.
+// When an ambient sound that plays now and then is next due: `_minTime` to
+// `_maxTime` seconds from now.
+int64_t Scene::NextAmbientMs(const AmbientSound& a) {
+    const int32_t span = std::max(0, a.maxTime - a.minTime);
+    const int32_t wait =
+        a.minTime + (span > 0 ? static_cast<int32_t>(m_audio->NextRandom() %
+                                                     static_cast<uint32_t>(span))
+                              : 0);
+    return m_nowMs + static_cast<int64_t>(wait) * 1000;
+}
+
+// `SetEnabledAndScheduleNextUpdate@004dc990`.  A sound that comes due while
+// it's playing, or while nobody can hear it, waits another turn.
+void Scene::EnableAmbient(AmbientSound& a, bool on) {
+    a.enabled = on;
+    a.fade = on ? 1 : 2;
+    if (on && !m_audio->HasSound(-a.id)) return;
+    if (!a.looping && a.nextMs < m_nowMs) a.nextMs = NextAmbientMs(a);
+}
+
+// `UpdateWorldZonesTimeAndAmbientSound @004fd4e0`: a pass every tick over the
+// ambient sounds, then `UpdateCombatMusicState`.  That one is call-site-only in
+// the dumps, so the combat switch below is a RECONSTRUCTION.
 void Scene::UpdateAmbient(int64_t deltaMs) {
-    (void)deltaMs;
     if (m_audio == nullptr || !m_audio->Enabled()) {
         return;
     }
@@ -10273,103 +10290,106 @@ void Scene::UpdateAmbient(int64_t deltaMs) {
     const int hour = m_opt.haveTime ? m_opt.timeHour : 12;
     const int phase = (hour >= 20 || hour < 6) ? 4 : 0;
 
+    // One step of the fades a tick.
+    m_ambientAccumMs += std::min<int64_t>(deltaMs, kMaxFrameMs);
+    const int32_t steps = static_cast<int32_t>(m_ambientAccumMs / kTickMs);
+    m_ambientAccumMs %= kTickMs;
+
     for (AmbientSound& a : m_script.Ambients()) {
-        if (a.files.empty()) {
-            continue;
-        }
+        if (steps == 0) break;
+        if (a.files.empty()) continue;
         // An entity-free source.
         const int source = -a.id;
-        // `UpdateFadingSoundVolume@004dca20` sets the sound's own volume again
-        // all the time, and that has no distance in it: a point source is as
-        // loud at its `_maxDist` as it is up close, then stops.  The fades that
-        // function does as a zone comes and goes aren't ported.
-        if (a.started) m_audio->SetSourceVolume(source, a.playVolume);
-        // The zone test.  `_zone` names a <world_zone>; the bed is live when
-        // the LISTENER is inside it, which is what makes an interior bed fade
-        // in as the camera enters the building.
-        if (!a.zone.empty() && a.zone != "none") {
-            const WorldZone* z = m_script.Zone(a.zone);
-            if (z != nullptr && !z->Contains(m_listener)) {
-                continue;
-            }
-        }
-        if (a.timeOfDay != 0) {
-            const bool match = a.timeOfDay == phase;
-            if (match == a.notTimeOfDay) {
-                continue;
-            }
-        }
-        // `MaybePlayRandomAmbientSound`: when the
-        // next-play time is unset, roll it in [minTime, maxTime] ahead of
-        // World.realtime; return until it is reached.  A looping bed starts
-        // once and is never re-rolled.
-        if (a.looping && a.started) {
-            continue;
-        }
-        if (a.nextMs == 0) {
-            const int32_t span = a.maxTime > a.minTime ? a.maxTime - a.minTime : 0;
-            const int32_t wait =
-                a.minTime + (span > 0 ? static_cast<int32_t>(m_audio->NextRandom() %
-                                                             static_cast<uint32_t>(span))
-                                      : 0);
-            a.nextMs = m_nowMs + static_cast<int64_t>(wait) * 1000;
-            if (a.looping) {
-                a.nextMs = m_nowMs;   // a bed starts at once
-            }
-        }
-        if (!a.looping && m_nowMs < a.nextMs) {
-            continue;
-        }
-        // l.1409-1424: `_random` picks with the LCG, otherwise the list is
-        // walked in order.
-        int32_t idx = a.lastFile;
-        const int32_t n = static_cast<int32_t>(a.files.size());
-        if (n > 1) {
-            if (a.random) {
-                idx = static_cast<int32_t>(m_audio->NextRandom() %
-                                           static_cast<uint32_t>(n));
-            } else {
-                idx = (idx + 1) % n;
-            }
-        } else {
-            idx = 0;
-        }
-        a.lastFile = idx;
 
-        SoundRequest r;
-        r.file = a.files[static_cast<size_t>(idx)];
-        r.source = source;
-        r.channel = kChanAmbient;
-        r.looping = a.looping;
-        r.why = "ambient";
-        // l.1466-1476: a `_useRadius` record is positional at `_position`
-        // with (`_minDist`, `_maxDist`); everything else is the flat
-        // `PlaySoundByFilename` path.
-        if (a.useRadius) {
-            r.positional = true;
-            r.x = a.pos[0];
-            r.y = a.pos[1];
-            r.z = a.pos[2];
-            r.refDist = static_cast<float>(a.minDist);
-            r.cutoff = static_cast<float>(a.maxDist);
+        // `UpdateZoneTriggerEnabledState@004dcd50`: heard at its time of day,
+        // with the view inside its zone and outside the ones that override it,
+        // and near enough when it has a place.
+        bool on = a.timeOfDay == 0 || (a.timeOfDay == phase) != a.notTimeOfDay;
+        for (const std::string& name : a.overrideZones) {
+            const WorldZone* z = m_script.Zone(name);
+            if (z != nullptr && z->Contains(m_listener)) on = false;
         }
-        // l.1480-1489: `_volumeVar` takes a random bite out of `_volume`.
-        a.playVolume = a.volume;
-        if (a.volumeVar > 0.0f) {
-            const float f = static_cast<float>(m_audio->NextRandom() % 1000u) / 1000.0f;
-            a.playVolume =
-                static_cast<int>(static_cast<float>(a.volume) * (1.0f - f * a.volumeVar));
+        if (on && !a.zone.empty() && a.zone != "none") {
+            const WorldZone* z = m_script.Zone(a.zone);
+            if (z != nullptr && !z->Contains(m_listener)) on = false;
+            float d2 = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                d2 += (a.pos[k] - m_listener[k]) * (a.pos[k] - m_listener[k]);
+            }
+            if (a.useRadius && std::sqrt(d2) >= static_cast<float>(a.maxDist)) on = false;
         }
-        m_audio->Play(r);
-        m_audio->SetSourceVolume(source, a.playVolume);
-        a.started = true;
-        if (!a.looping) {
-            const int32_t span = a.maxTime > a.minTime ? a.maxTime - a.minTime : 0;
-            const int32_t wait =
-                a.minTime + (span > 0 ? static_cast<int32_t>(m_audio->NextRandom() %
-                                                             static_cast<uint32_t>(span))
-                                      : 0);
-            a.nextMs = m_nowMs + static_cast<int64_t>(wait) * 1000;
+        EnableAmbient(a, on);
+
+        // `MaybePlayRandomAmbientSound@004dcac0`.
+        if (!a.looping && a.nextMs == 0) a.nextMs = NextAmbientMs(a);
+        if (a.enabled && (a.looping || m_nowMs > a.nextMs) && !m_audio->HasSound(source)) {
+            // l.1409-1424: `_random` picks with the LCG, otherwise the list is
+            // walked in order.
+            int32_t idx = 0;
+            const int32_t n = static_cast<int32_t>(a.files.size());
+            if (n > 1) {
+                idx = a.random ? static_cast<int32_t>(m_audio->NextRandom() %
+                                                      static_cast<uint32_t>(n))
+                               : (a.lastFile + 1) % n;
+            }
+            a.lastFile = idx;
+
+            SoundRequest r;
+            r.file = a.files[static_cast<size_t>(idx)];
+            r.source = source;
+            r.channel = kChanAmbient;
+            r.looping = a.looping;
+            r.why = "ambient";
+            // l.1466-1476: a `_useRadius` record is positional at `_position`
+            // with (`_minDist`, `_maxDist`); everything else is the flat
+            // `PlaySoundByFilename` path.
+            if (a.useRadius) {
+                r.positional = true;
+                r.x = a.pos[0];
+                r.y = a.pos[1];
+                r.z = a.pos[2];
+                r.refDist = static_cast<float>(a.minDist);
+                r.cutoff = static_cast<float>(a.maxDist);
+            }
+            // With no channel free, it tries again next tick.
+            if (!m_audio->Play(r)) m_audio->StopSource(source);
+            // l.1480-1489: `_volumeVar` takes a random bite out of `_volume`.
+            if (a.volumeVar > 0.0f) {
+                const float f = static_cast<float>(m_audio->NextRandom() % 1000u) / 1000.0f;
+                a.fade = 0;
+                a.fadeVolume =
+                    static_cast<int>(static_cast<float>(a.volume) * (1.0f - f * a.volumeVar));
+            }
+            // PORT ADDITION: a file that can't be played waits its turn again
+            // instead of being tried every tick.
+            if (!a.looping && !m_audio->HasSound(source)) a.nextMs = NextAmbientMs(a);
+        }
+
+        // `UpdateFadingSoundVolume@004dca20`: 3 points of volume a step, and a
+        // sound that only plays now and then starts at full volume.  There's no
+        // distance in it: a point source is as loud at its `_maxDist` as it is
+        // up close, then stops.
+        if (a.fade == 1) {
+            a.fadeVolume += 3 * steps;
+            if (a.fadeVolume > a.volume) {
+                a.fadeVolume = a.volume;
+                a.fade = 0;
+            }
+        } else if (a.fade == 2) {
+            a.fadeVolume -= 3 * steps;
+            if (a.fadeVolume < 0) {
+                a.fadeVolume = 0;
+                a.fade = 0;
+            }
+        }
+        if (!a.looping && a.enabled && a.volumeVar == 0.0f) {
+            a.fade = 0;
+            a.fadeVolume = a.volume;
+        }
+        if (a.fadeVolume > 0 || a.enabled) {
+            m_audio->SetSourceVolume(source, a.fadeVolume);
+        } else {
+            m_audio->StopSource(source);
         }
     }
 

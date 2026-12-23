@@ -133,6 +133,11 @@ class Audio {
     // `SetSoundVolumeById@0071dce0`: `percent` of the channel's volume, whatever
     // the distance.
     void SetSourceVolume(int source, int percent);
+    // `StopActiveSoundForHandle`: this source's sound ends here.
+    void StopSource(int source);
+    // Whether the source still has a sound: one that is playing, or a loop
+    // waiting to be in range.
+    bool HasSound(int source) { return FindSource(source) != nullptr; }
     // `SetSound3DParametersById@0071ddd0`: a source that moves takes its sound
     // along.  `where` fills in the source's position, or returns false to leave
     // it alone.
