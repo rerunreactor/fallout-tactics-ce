@@ -1074,6 +1074,15 @@ public:
     // Returns false when the sprite, the animation or its images are missing.
     // The result is owned by the scene's own image cache and stays valid.
     bool ItemIcon(const std::string& spritePath, bool big, const Bitmap** out);
+    bool SpriteStill(const std::string& spritePath, const std::string& sequence, bool portrait,
+                     const Bitmap** out);
+    // What the equipment panel says about an item in a pack.
+    struct ItemFacts {
+        std::string category;    // `RetTypeStringForCarryableEntity`, the filter's key
+        std::string ammoType;    // a weapon's
+        int32_t strength = 0;    // what its `Requirements` ask for
+    };
+    ItemFacts DescribeItem(const LiveEntity::InvItem& item);
     // Debug: the parsed AI layer, and one line per thinking actor.
     std::string DescribeAI() const;
     std::string TraceAI() const;

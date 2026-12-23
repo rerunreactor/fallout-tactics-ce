@@ -6618,10 +6618,58 @@ void Scene::SetSentry(int32_t index, SentryMode mode) {
 // 63 x 26) -- so nothing here is a reconstruction except the compositing of
 // the four layers, which is milestone 2's own and unchanged.
 // ---------------------------------------------------------------------------
+Scene::ItemFacts Scene::DescribeItem(const LiveEntity::InvItem& item) {
+    ItemFacts f;
+    std::string err;
+    const EntProto* proto = m_protos->Get(item.entPath, &err);
+    WeaponDef w = item.weapon;
+    if (item.cls == "Weapon" && !w.valid && proto != nullptr) ReadWeapon(proto->block.esh, &w);
+    if (item.cls == "Weapon") {
+        // `Weapon::RetTypeStringForCarryableEntity @005d7a10`: the skill of the
+        // mode it is set to.
+        const WeaponMode* mode = w.Mode();
+        f.category = mode == nullptr || mode->weaponSkill.empty() ? "smallGuns" : mode->weaponSkill;
+        f.ammoType = w.ammoType;
+    } else if (item.cls == "Ammo") {
+        f.category = "ammo";
+    } else if (item.cls == "Armour" || item.cls == "Armor") {
+        f.category = "armor";
+    } else if (item.cls == "Book") {
+        f.category = "books";
+    } else if (item.cls == "Trap" || item.cls == "TrapTrigger") {
+        f.category = "traps";
+    } else if (item.cls == "Lockpick" || item.cls == "RepairObject" ||
+               item.cls == "SkillConsumable") {
+        f.category = "kits";
+    } else if (item.cls == "Consumable") {
+        // "food" in the food's own files, and nothing in the chems'.
+        f.category = "chems";
+        if (proto != nullptr) proto->block.esh.GetString("Category", &f.category);
+    } else {
+        f.category = "other";
+    }
+    Esh needs;
+    if (proto != nullptr && proto->block.esh.GetNested("Requirements", &needs, &err)) {
+        Attributes a;
+        a.strength = 0;
+        ReadAttributes(needs, &a, false);
+        f.strength = a.strength;
+    }
+    return f;
+}
+
 bool Scene::ItemIcon(const std::string& spritePath, bool big, const Bitmap** out) {
+    return SpriteStill(spritePath, big ? "guibig" : "guismall", false, out);
+}
+
+// The first frame of one of a sprite's animations.  `portrait` turns it three
+// quarters of the way round, as `WEntityDisplay::DrawEntityPortrait @0046bb40`
+// does.
+bool Scene::SpriteStill(const std::string& spritePath, const std::string& sequence,
+                        bool portrait, const Bitmap** out) {
     *out = nullptr;
     if (spritePath.empty()) return false;
-    const std::string key = spritePath + (big ? "|guibig" : "|guismall");
+    const std::string key = spritePath + "|" + sequence + (portrait ? "|portrait" : "");
     auto cached = m_iconCache.find(key);
     if (cached != m_iconCache.end()) {
         if (cached->second.w <= 0) return false;
@@ -6631,7 +6679,7 @@ bool Scene::ItemIcon(const std::string& spritePath, bool big, const Bitmap** out
     Bitmap& bm = m_iconCache[key];          // a zero Bitmap caches the miss
     LoadedSprite* ls = m_sprites->Get(spritePath);
     if (ls == nullptr || !ls->ok) return false;
-    const std::string want = big ? "guibig" : "guismall";
+    const std::string want = Lower(sequence);
     int32_t seq = -1;
     for (size_t i = 0; i < ls->sprite.sequences.size(); ++i) {
         if (Lower(ls->sprite.sequences[i].name) == want) {
@@ -6645,7 +6693,10 @@ bool Scene::ItemIcon(const std::string& spritePath, bool big, const Bitmap** out
     if (!ls->sprite.LoadCollectionImages(ls->file, static_cast<size_t>(colIdx))) return false;
     const Collection& col = ls->sprite.collections[static_cast<size_t>(colIdx)];
     if (col.rects.empty()) return false;
-    const Rect& r = col.rects[0];
+    const int32_t dirs = std::max(1, col.dirCount);
+    const int32_t dir = portrait ? dirs * 3 / 4 : 0;
+    if (static_cast<size_t>(dir) >= col.rects.size()) return false;
+    const Rect& r = col.rects[static_cast<size_t>(dir)];
     const int32_t w = r.Width(), h = r.Height();
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return false;
     Bitmap tmp;
@@ -6654,7 +6705,7 @@ bool Scene::ItemIcon(const std::string& spritePath, bool big, const Bitmap** out
     tmp.rgba.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 0);
     bool any = false;
     for (int l = 0; l < kLayerCount; ++l) {
-        const int32_t idx = col.LayerIndex(0, 0, l);
+        const int32_t idx = col.LayerIndex(0, dir, l);
         if (idx < 0 || static_cast<size_t>(idx) >= col.images.size()) continue;
         const LayerImage& li = col.images[static_cast<size_t>(idx)];
         if (!li.present) continue;
@@ -9704,7 +9755,12 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         ApplyArmourToDerived(e, e.armour, -1);
         e.armour = ArmourDef();
     }
-    else e.inventory.erase(e.inventory.begin() + (from - 3));
+    else {
+        // A hand and the armour slot hold one: the rest of a stack stays.
+        LiveEntity::InvItem& stack = e.inventory[static_cast<size_t>(from - 3)];
+        if (to <= 2 && to >= 0 && stack.count > 1) --stack.count;
+        else e.inventory.erase(e.inventory.begin() + (from - 3));
+    }
 
     // Put it in.  A weapon or armour that came out of the inventory has to be
     // re-read from its own `.ent`: the list only carries the identity.
@@ -9743,9 +9799,7 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         ApplyArmourToDerived(e, e.armour, +1);
     } else if (to >= 3 || to == -1) {
         if (to != -1) {
-            const size_t at = std::min(static_cast<size_t>(std::max(0, to - 3)),
-                                       e.inventory.size());
-            e.inventory.insert(e.inventory.begin() + static_cast<long>(at), item);
+            AddToInventory(e, item);
         }
         // to == -1 is a drop: the item leaves the actor.  There is no ground
         // container in this port, so it is simply gone, and the log says so.

@@ -284,6 +284,13 @@ void Ui::LoadCursors() {
     }
 }
 
+// `GetLocalizedEntityName @0064f5d0`: "name_<Display Name>" in the string
+// tables, or the Display Name itself when they don't have it.
+std::string Ui::ItemName(const std::string& displayName) const {
+    const std::string key = "name_" + displayName;
+    return m_loc.Has(key) ? m_loc.Get(key) : displayName;
+}
+
 // `WGameWorld::GetSelectionStatusMessage @004a2c40` -- the world cursor -- and
 // `WGameWorld::GetSelectionCursorIcon @0065b300` -- the eight edge arrows --
 // transcribed in the order the binary tests them.  The array indices those two
@@ -829,7 +836,7 @@ void Ui::DrawHandSlot(Scene* scene, Canvas* c, int32_t index, int32_t x, int32_t
 
     // MILESTONE 18.  The item icon.  `WIIBase::Draw @00490b50` blits the item
     // ENTITY's own sprite, animation `guibig` (the 140 x 69 hand cell) or
-    // `guismall` (a list row), frame 0 direction 0, UNSCALED and centred
+    // `guismall` (a pack's cell), frame 0 direction 0, UNSCALED and centred
     // vertically in the cell:
     //
     //     y = slot.iconY + (((cellBottom - cellTop) - frameH) + frameY) / 2
@@ -840,7 +847,7 @@ void Ui::DrawHandSlot(Scene* scene, Canvas* c, int32_t index, int32_t x, int32_t
     // punch/kick have no `Sprite` and fall back to the name, which is the
     // milestone 17 deviation this slot already carried.
     if (!DrawItemIcon(scene, c, w.spritePath, true, x, y, kHandW, kHandH)) {
-        m_style.lite.DrawAligned(c, x + 4, y + 22, x + 134, y + 40, w.displayName,
+        m_style.lite.DrawAligned(c, x + 4, y + 22, x + 134, y + 40, ItemName(w.displayName),
                                  active ? m_style.windowText : 0x808080u, 2);
     }
 
@@ -894,7 +901,7 @@ void Ui::DrawHandSlot(Scene* scene, Canvas* c, int32_t index, int32_t x, int32_t
     if (m_mouseX >= x && m_mouseX < x + kHandW && m_mouseY >= y && m_mouseY < y + kHandH) {
         // `WIIBase::BuildItemTooltipText @00490360`: "%s<Cw>x%d<C_>" -- the
         // name, then a colour-shifted count.  The colour escapes are dropped.
-        m_tooltip = w.displayName;
+        m_tooltip = ItemName(w.displayName);
         if (w.magazine > 0) m_tooltip += Fmt("  %d/%d", e.ammo, w.magazine);
         if (e.ammoReserve > 0) m_tooltip += Fmt(" x%d", e.ammoReserve);
     }
@@ -1045,342 +1052,334 @@ void Ui::DrawMessages(Canvas* c, int32_t bx, int32_t by) {
 // ---------------------------------------------------------------------------
 // The inventory.
 // ---------------------------------------------------------------------------
-void Ui::DrawInventory(Scene* scene, Canvas* c) {
-    const Art* back = Res()->Image("gui/back/equip.zar");
-    const Rect r = Modal(back->ok ? back->w : 800, back->ok ? back->h : 600);
-    c->SetClip(r.x0, r.y0, r.x1, r.y1);
-    if (back->ok) c->Blit(*back, r.x0, r.y0);
+namespace {
 
-    const int32_t sel = scene->Selected();
-    m_invRows.clear();
-    m_slotRects.clear();
-    if (sel < 0 || static_cast<size_t>(sel) >= scene->Entities().size()) {
-        c->SetClip(0, 0, m_W, m_H);
-        return;
-    }
-    const LiveEntity& e = scene->Entities()[static_cast<size_t>(sel)];
+// The filter's entries, in the order of the original's list; the caption is
+// "cat_" + the entry.
+const char* const kCategories[] = {"all",     "weapons",      "smallGuns", "bigGuns",
+                                   "energyWeapons", "unarmed", "meleeWeapons", "throwing",
+                                   "traps",   "ammo",         "armor",     "food",
+                                   "chems",   "kits",         "books",     "other"};
+constexpr int32_t kCategoryCount = 16;
+constexpr int32_t kFilterRow = 18;       // `WPullDownItem`'s height
 
-    // The three equip wells.  The equip SCREEN's own class is in no dump, so
-    // these rects are MEASURED OFF `equip.zar` (see ui.h): three recessed wells
-    // in the left column at (33, 172), (32, 275) and (33, 378), each 139 x 69 --
-    // which is exactly the `WIIHand` cell the game bar uses, so slots 0 and 1
-    // are the hands and slot 2, the one the paperdoll is driven from
-    // (`slot_equip[2]`, `Actor::UpdateSprite@00540e50`), is the armour.
-    static const int32_t kWell[3][2] = {{33, 172}, {32, 275}, {33, 378}};
-    static const char* const kWellKey[3] = {"equipMenu_hand1", "equipMenu_hand2",
-                                            "equipMenu_armor"};
-    for (int i = 0; i < 3; ++i) {
-        Rect w;
-        w.x0 = r.x0 + kWell[i][0];
-        w.y0 = r.y0 + kWell[i][1];
-        w.x1 = w.x0 + 139;
-        w.y1 = w.y0 + 68;
-        m_slotRects.push_back(w);
-        std::string label, sub;
-        if (i == 0 && e.weapon.valid) { label = e.weapon.displayName; sub = e.weapon.itemType; }
-        if (i == 1 && e.weapon2.valid) { label = e.weapon2.displayName; sub = e.weapon2.itemType; }
-        if (i == 2 && e.armour.valid) { label = e.armour.displayName; sub = e.armour.itemType; }
-        const bool over = m_mouseX >= w.x0 && m_mouseX < w.x1 && m_mouseY >= w.y0 &&
-                          m_mouseY < w.y1;
-        if (over) c->Fill(w.x0, w.y0, w.x1, w.y1, m_style.selectionFill, 30);
-        std::string wellSprite;
-        if (i == 0 && e.weapon.valid) wellSprite = e.weapon.spritePath;
-        if (i == 1 && e.weapon2.valid) wellSprite = e.weapon2.spritePath;
-        if (i == 2 && e.armour.valid) wellSprite = e.armour.spritePath;
-        if (label.empty()) {
-            m_style.lite.DrawAligned(c, w.x0, w.y0, w.x1, w.y1, m_loc.Get(kWellKey[i]),
-                                     0x606060u, 2);
-        } else {
-            // MILESTONE 18: the well IS a `WIIHand` cell (139 x 69 measured off
-            // `equip.zar`, the same 140 x 69 the game bar uses), so it carries
-            // the same `guibig` icon `WIIBase::Draw @00490b50` draws.
-            if (!DrawItemIcon(scene, c, wellSprite, true, w.x0, w.y0, w.x1 - w.x0,
-                              w.y1 - w.y0)) {
-                m_style.medium.DrawAligned(c, w.x0 + 4, w.y0 + 8, w.x1 - 4, w.y0 + 30, label,
-                                           m_style.buttonText, 2);
-            }
-            m_style.lite.DrawAligned(c, w.x0 + 4, w.y1 - 16, w.x1 - 4, w.y1 - 2, sub,
-                                     m_style.windowText, 2);
-            if (over) m_tooltip = label;
-        }
-    }
+constexpr int32_t kPanelW = 401, kPanelH = 473;
+constexpr int32_t kCellW = 67, kCellH = 37;
+constexpr int32_t kScrollW = 12;
 
-    // The paperdoll well, measured at (421, 29) 179 x 246.
-    {
-        const std::string key = e.displayName.empty() ? std::string("no_char") : e.displayName;
-        const Art* p = Res()->Image("gui/char/" + key + ".zar");
-        if (!p->ok) p = Res()->Image("gui/char/no_char.zar");
-        if (p->ok) BlitScaled(c, *p, r.x0 + 421 + (179 - p->w * 2) / 2, r.y0 + 40, p->w * 2,
-                              p->h * 2);
-        m_style.medium.DrawAligned(c, r.x0 + 421, r.y0 + 290, r.x0 + 600, r.y0 + 312, e.ShownName(),
-                                   m_style.buttonText, 2);
-        m_style.lite.DrawAligned(c, r.x0 + 421, r.y0 + 314, r.x0 + 600, r.y0 + 328,
-                                 m_loc.Get("equipMenu_HP") + Fmt(" %d/%d", e.hp, e.maxHp),
-                                 m_style.windowText, 2);
-        m_style.lite.DrawAligned(c, r.x0 + 421, r.y0 + 328, r.x0 + 600, r.y0 + 342,
-                                 m_loc.Get("equipMenu_AC") + Fmt(" %d", e.attr.armorClass),
-                                 m_style.windowText, 2);
-        // `equipMenu_weight` ("Total Wt:") is a shipped key, so the equip
-        // screen the dumps are missing did carry a weight readout.  The only
-        // encumbrance signal that IS in the code is the boolean
-        // `Entity::IsEncumbered()` (`WCharacter::UpdateCharacterStatusEffectsDisplay@004612d0`), and the carry
-        // capacity is `ST * 25` from `Attributes::SumFinalAttributes @006088d0`.
-        float wt = e.weapon.weight + e.weapon2.weight;
-        for (const LiveEntity::InvItem& it : e.inventory) {
-            wt += it.weight * static_cast<float>(it.count);
+// `IsWeaponSkillCategory @004942b0`.  "weapons" takes in the traps and the
+// ammunition too.
+bool InCategory(int32_t category, const std::string& type) {
+    if (category == 0) return true;
+    if (category == 1) {
+        for (int32_t i = 2; i <= 9; ++i) {
+            if (type == kCategories[i]) return true;
         }
-        m_style.lite.DrawAligned(c, r.x0 + 421, r.y0 + 342, r.x0 + 600, r.y0 + 356,
-                                 m_loc.Get("equipMenu_weight") +
-                                     Fmt(" %.0f/%d", static_cast<double>(wt),
-                                         e.attr.strength * 25),
-                                 m_style.windowText, 2);
+        return false;
     }
-
-    // The carried items.  FT's container view is a scrolling LIST, not a grid
-    // (`WIIBase` derives from `WListItem`; the panes are `WInvActor`, whose
-    // body is in no dump), and `equip.zar` shows two tall list wells with
-    // header strips at (225, 35) 168 x 399 and (625, 35) 169 x 399.  The left
-    // one is the actor's own inventory.
-    const int32_t lx0 = r.x0 + 225, ly0 = r.y0 + 35, lx1 = r.x0 + 393, ly1 = r.y0 + 434;
-    m_style.lite.DrawAligned(c, r.x0 + 226, r.y0 + 12, r.x0 + 387, r.y0 + 33,
-                             m_loc.Get("equipMenu_inventory"), m_style.buttonText, 2);
-    // MILESTONE 18: the row is `guismall`'s own cell.  `WInvActor` is a
-    // `WListItem` walk with no body in any dump, so the height is still a
-    // RECONSTRUCTION -- but it is now sized to the animation the rows carry
-    // (`Combat Knife.spr`'s `guismall` is 63 x 26) instead of the 24 px
-    // milestone 17 guessed.
-    const int32_t rowH = 28;
-    for (size_t i = 0; i < e.inventory.size(); ++i) {
-        const int32_t ry = ly0 + static_cast<int32_t>(i) * rowH - m_invScroll;
-        if (ry + rowH < ly0 || ry > ly1) continue;
-        Rect row;
-        row.x0 = lx0; row.y0 = ry; row.x1 = lx1; row.y1 = ry + rowH;
-        m_invRows.push_back(row);
-        const bool over = m_mouseX >= row.x0 && m_mouseX < row.x1 && m_mouseY >= row.y0 &&
-                          m_mouseY < row.y1;
-        if (over) {
-            c->Fill(row.x0, row.y0, row.x1, row.y1, m_style.selectionFill, 40);
-            // `WIIBase::BuildItemTooltipText`: name, then "x<count>".
-            m_tooltip = e.inventory[i].displayName;
-            if (e.inventory[i].count >= 2) m_tooltip += Fmt("  x%d", e.inventory[i].count);
-        }
-        {
-            const int32_t cx0 = c->clip[0], cy0 = c->clip[1], cx1 = c->clip[2],
-                          cy1 = c->clip[3];
-            c->SetClip(std::max(cx0, row.x0), std::max(cy0, row.y0),
-                       std::min(cx1, row.x0 + 66), std::min(cy1, row.y1));
-            DrawItemIcon(scene, c, e.inventory[i].spritePath, false, row.x0 + 2, row.y0, 64,
-                         rowH);
-            c->SetClip(cx0, cy0, cx1, cy1);
-        }
-        m_style.lite.Draw(c, row.x0 + 70, ry + 8, e.inventory[i].displayName,
-                          over ? m_style.buttonText : m_style.windowText);
-        // The count strip.  `WIIBase::Draw` puts it at y 62..74 of a `guibig`
-        // cell, right-aligned, and only when count >= 2.
-        if (e.inventory[i].count >= 2) {
-            m_style.lite.DrawAligned(c, row.x0, ry + 6, row.x1 - 6, ry + 18,
-                                     Fmt("x%d", e.inventory[i].count), m_style.windowText, 1);
-        }
-    }
-    if (e.inventory.empty()) {
-        m_style.lite.DrawAligned(c, lx0, ly0 + 10, lx1, ly0 + 26, std::string(),
-                                 0x606060u, 2);
-    }
-    // The right well is the barter/ground pane; the barter table is out of
-    // scope for this milestone and it is drawn empty and labelled.
-    m_style.lite.DrawAligned(c, r.x0 + 625, r.y0 + 12, r.x0 + 787, r.y0 + 33,
-                             m_loc.Get("equipMenu_barter"), 0x606060u, 2);
-    c->SetClip(0, 0, m_W, m_H);
+    return type == kCategories[category];
 }
 
+std::string Fill(std::string text, const char* tag, const std::string& value) {
+    const size_t at = text.find(tag);
+    if (at != std::string::npos) text.replace(at, std::strlen(tag), value);
+    return text;
+}
+
+}  // namespace
+
+// `WGameMain::RecomputeChildPanelLayout @00472c30`: the two halves meet in the
+// middle of the screen.
+static void PanelOrigin(int32_t W, int32_t H, bool right, int32_t* x, int32_t* y) {
+    *x = right ? W / 2 + 400 - kPanelW : W / 2 - 400;
+    *y = std::max(0, (Ui::ViewportHeight(H) - kPanelH) / 2);
+}
+
+void Ui::DrawInventory(Scene* scene, Canvas* c) {
+    m_packs[1] = ItemPane();
+    m_takeAll = Rect();
+    const int32_t sel = scene->Selected();
+    const bool any = sel >= 0 && static_cast<size_t>(sel) < scene->Entities().size();
+    DrawSquadPanel(scene, c, any ? sel : -1);
+    DrawFilterMenu(c);
+}
+
+void Ui::DrawSquadPanel(Scene* scene, Canvas* c, int32_t entity) {
+    Rect r;
+    PanelOrigin(m_W, m_H, false, &r.x0, &r.y0);
+    const Art* back = Res()->Image("gui/back/lequip.zar");
+    if (back->ok) c->Blit(*back, r.x0, r.y0);
+    else c->Fill(r.x0, r.y0, r.x0 + kPanelW, r.y0 + kPanelH, 0x201c14u, 255);
+    m_packDone = BosButton(c, r.x0 + 220, r.y0 + 432, m_loc.Get("genericGui_done"));
+    m_armourSlot = Rect();
+    m_infoPane = Rect();
+    if (entity < 0) {
+        m_packs[0] = ItemPane();
+        return;
+    }
+    const LiveEntity& e = scene->Entities()[static_cast<size_t>(entity)];
+    DrawItemPane(scene, c, &m_packs[0], r.x0 + 7, r.y0 + 14, entity);
+
+    m_infoPane = {r.x0 + 217, r.y0 + 34, r.x0 + 365, r.y0 + 268};
+    c->SetClip(m_infoPane.x0, m_infoPane.y0, m_infoPane.x1, m_infoPane.y1);
+    if (m_infoEntity == entity) {
+        // `WItemDisplay @0046dc60`.
+        const int32_t x = m_infoPane.x0, y = m_infoPane.y0;
+        m_style.console.Draw(c, x, y, m_infoTitle, m_style.consoleGreen);
+        c->Fill(x, y + 12, x + 146, y + 13, m_style.consoleGreen);
+        const int32_t lh = m_style.console.Height() + m_style.console.Height() / 4;
+        int32_t ty = y + 24;
+        for (const std::string& line : Wrap(m_style.console, m_infoText, 148)) {
+            m_style.console.Draw(c, x, ty, line, m_style.consoleGreen);
+            ty += lh;
+        }
+    } else {
+        DrawStats(scene, c, m_infoPane.x0, m_infoPane.y0, e);
+    }
+    c->SetClip(0, 0, m_W, m_H);
+
+    m_style.medium.DrawAligned(c, r.x0 + 220, r.y0 + 306, r.x0 + 366, r.y0 + 328,
+                               m_loc.Get("equipMenu_armor"), m_style.bosText, 2);
+    m_armourSlot = {r.x0 + 225, r.y0 + 340, r.x0 + 357, r.y0 + 395};
+    if (e.armour.valid) {
+        c->SetClip(m_armourSlot.x0, m_armourSlot.y0, m_armourSlot.x1, m_armourSlot.y1);
+        if (!DrawItemIcon(scene, c, e.armour.spritePath, true, m_armourSlot.x0, m_armourSlot.y0,
+                          132, 55)) {
+            m_style.console.DrawAligned(c, m_armourSlot.x0, m_armourSlot.y0, m_armourSlot.x1,
+                                        m_armourSlot.y1, ItemName(e.armour.displayName),
+                                        m_style.windowText, 2);
+        }
+        c->SetClip(0, 0, m_W, m_H);
+        if (Inside(m_armourSlot, m_mouseX, m_mouseY)) m_tooltip = ItemName(e.armour.displayName);
+    }
+}
+
+void Ui::DrawItemPane(Scene* scene, Canvas* c, ItemPane* pane, int32_t x, int32_t y,
+                      int32_t entity) {
+    const LiveEntity& e = scene->Entities()[static_cast<size_t>(entity)];
+    if (pane->entity != entity) pane->scroll = 0;
+    pane->entity = entity;
+    pane->list = {x + 17, y + 31, x + 165, y + 402};
+    const Rect& box = pane->list;
+    const int32_t view = box.y1 - box.y0;
+
+    // The cells flow left to right and scroll by the pixel
+    // (`WListBox::ComputeListItemLayout @006cd9d0`).
+    std::vector<int32_t> shown;
+    for (size_t i = 0; i < e.inventory.size(); ++i) {
+        if (InCategory(pane->category, scene->DescribeItem(e.inventory[i]).category)) {
+            shown.push_back(static_cast<int32_t>(i));
+        }
+    }
+    const int32_t columns = (box.x1 - box.x0 - kScrollW) / kCellW;
+    pane->height = (static_cast<int32_t>(shown.size()) + columns - 1) / columns * kCellH;
+    pane->scroll = std::max(0, std::min(pane->scroll, pane->height - view));
+    pane->cells.assign(e.inventory.size(), Rect());
+    c->SetClip(box.x0, box.y0, box.x1, box.y1);
+    for (size_t k = 0; k < shown.size(); ++k) {
+        const int32_t n = static_cast<int32_t>(k);
+        const int32_t cx = box.x0 + n % columns * kCellW;
+        const int32_t cy = box.y0 + n / columns * kCellH - pane->scroll;
+        if (cy + kCellH <= box.y0 || cy >= box.y1) continue;
+        const LiveEntity::InvItem& it = e.inventory[static_cast<size_t>(shown[k])];
+        Rect& cell = pane->cells[static_cast<size_t>(shown[k])];
+        cell = {cx, std::max(cy, box.y0), cx + kCellW, std::min(cy + kCellH, box.y1)};
+        const std::string name = ItemName(it.displayName);
+        if (!DrawItemIcon(scene, c, it.spritePath, false, cx, cy, kCellW, kCellH)) {
+            // PORT ADDITION: the name, for an item without a picture.
+            m_style.console.Draw(c, cx, cy + 12, name, m_style.windowText);
+        }
+        if (it.count >= 2) {
+            m_style.console.DrawAligned(c, cx, cy + 25, cx + kCellW, cy + 37,
+                                        Fmt("x%d", it.count), 0xFFFFFFu, 1);
+        }
+        if (Inside(cell, m_mouseX, m_mouseY) && m_filterOpen < 0) {
+            // `WIIBase::BuildItemTooltipText @00490360`: the name and the count.
+            m_tooltip = name;
+            if (it.count >= 2) m_tooltip += Fmt(" x%d", it.count);
+        }
+    }
+    c->SetClip(0, 0, m_W, m_H);
+
+    // `WScroller::ResizeAndRecolorTrack @007101a0`: only a thumb, at 0.6 of the
+    // list's colour, and only when there is something to scroll.
+    pane->bar = Rect();
+    if (pane->height > view) {
+        const int32_t len = std::max(12, view * view / pane->height);
+        const int32_t top = box.y0 + (view - len) * pane->scroll / (pane->height - view);
+        pane->bar = {box.x1 - kScrollW, top, box.x1, top + len};
+        const uint32_t g = m_style.consoleGreen;
+        const uint32_t dim = (((g >> 16) & 255) * 3 / 5) << 16 | (((g >> 8) & 255) * 3 / 5) << 8 |
+                             ((g & 255) * 3 / 5);
+        c->Fill(box.x1 - kScrollW + 2, top + 2, box.x1 - 2, top + len - 2, dim);
+    }
+
+    // The weight, which only somebody who can carry has.
+    if (e.isCombatant && !e.dead && scene->CarryCapacity(e) > 0) {
+        m_style.console.DrawAligned(
+            c, x + 18, y + 410, x + 151, y + 420,
+            Fmt("%s %d/%d", m_loc.Get("equipMenu_weight").c_str(),
+                static_cast<int32_t>(scene->CarriedWeight(e)), scene->CarryCapacity(e)),
+            m_style.consoleGreen, 0);
+    }
+
+    // `WPullDownList @006df590`: the choice, and a button with a "v" on it.
+    pane->filter = {x + 19, y + 3, x + 149, y + 18};
+    const Rect& f = pane->filter;
+    m_style.console.DrawAligned(c, f.x0 + 5, f.y0 + 2, f.x1 - 15, f.y1 - 2,
+                                m_loc.Get(std::string("cat_") + kCategories[pane->category]),
+                                m_style.consoleGreen, 0);
+    m_style.console.DrawAligned(c, f.x1 - 15, f.y0 + 2, f.x1 - 2, f.y1 - 2, "v",
+                                m_style.consoleGreen, 2);
+    m_trace += Fmt("pack %d: entity %d, %zu items, %zu shown, category %s, scroll %d of %d\n",
+                   static_cast<int>(pane - m_packs), entity, e.inventory.size(), shown.size(),
+                   kCategories[pane->category], pane->scroll, std::max(0, pane->height - view));
+}
+
+// The filter's menu, over everything else.  RECONSTRUCTION: its frame and fill.
+void Ui::DrawFilterMenu(Canvas* c) {
+    if (m_filterOpen < 0) return;
+    const Rect f = m_packs[m_filterOpen].filter;
+    const int32_t y1 = f.y1 + kCategoryCount * kFilterRow;
+    c->Fill(f.x0 - 1, f.y1 - 1, f.x1 + 1, y1 + 1, m_style.panelLight);
+    c->Fill(f.x0, f.y1, f.x1, y1, m_style.windowFill);
+    for (int32_t i = 0; i < kCategoryCount; ++i) {
+        const Rect row = {f.x0, f.y1 + i * kFilterRow, f.x1, f.y1 + (i + 1) * kFilterRow};
+        const bool over = Inside(row, m_mouseX, m_mouseY);
+        if (over) c->Fill(row.x0, row.y0, row.x1, row.y1, m_style.selectionFill);
+        m_style.normal.DrawAligned(c, row.x0 + 5, row.y0, row.x1 - 3, row.y1,
+                                   m_loc.Get(std::string("cat_") + kCategories[i]),
+                                   over ? m_style.selectionText : m_style.windowText, 0);
+    }
+}
+
+// `WEntityDisplay::DrawEntityPortrait @0046bb40`: the entity's own sprite, in
+// green.
+void Ui::DrawPortrait(Scene* scene, Canvas* c, const LiveEntity& e, int32_t x0, int32_t y0,
+                      int32_t x1, int32_t y1) {
+    const Bitmap* bm = nullptr;
+    if (!scene->SpriteStill(e.spritePath, e.sequenceName, true, &bm) || bm == nullptr) return;
+    Art art;
+    art.w = bm->w;
+    art.h = bm->h;
+    art.rgba = bm->rgba;
+    art.ok = true;
+    const uint32_t g = m_style.consoleGreen;
+    const float k = 1.5f / 255.0f;
+    c->BlitTinted(art, x0 + (x1 - x0 - art.w) / 2, y0 + (y1 - y0 - art.h) / 2,
+                  static_cast<float>((g >> 16) & 255) * k, static_cast<float>((g >> 8) & 255) * k,
+                  static_cast<float>(g & 255) * k);
+}
+
+// `WEntityStatDisplay`: `DrawEntityStats @0046c2d0`, whose numbers come from
+// `UpdateStatDisplayData @0046cfb0`.
+void Ui::DrawStats(Scene* scene, Canvas* c, int32_t x, int32_t y, const LiveEntity& e) {
+    const Font& f = m_style.console;
+    const uint32_t col = m_style.consoleGreen;
+    auto rule = [&](int32_t at) { c->Fill(x, y + at, x + 146, y + at + 1, col); };
+    f.Draw(c, x, y, e.ShownName(), col);
+    rule(12);
+    DrawPortrait(scene, c, e, x, y + 14, x + 93, y + 107);
+    const Attributes& a = e.attr;
+    const int32_t stat[7] = {a.strength,     a.perception, a.endurance, a.charisma,
+                             a.intelligence, a.agility,    a.luck};
+    static const char* const kStat[7] = {"strength",     "perception", "endurance", "charisma",
+                                         "intelligence", "agility",    "luck"};
+    for (int32_t i = 0; i < 7; ++i) {
+        f.Draw(c, x + 99, y + 24 + i * 10, m_loc.Get(std::string("short_") + kStat[i]), col);
+        f.Draw(c, x + 127, y + 24 + i * 10, Fmt("%d", stat[i]), col);
+    }
+    f.Draw(c, x + 3, y + 106, m_loc.Get("equipMenu_HP"), col);
+    f.DrawAligned(c, x + 73, y + 106, x + 143, y + 116, Fmt("%d/%d", e.hp, e.maxHp), col, 1);
+    rule(119);
+
+    const WeaponDef& held = e.handSelected == 1 ? e.weapon2 : e.weapon;
+    if (held.valid) {
+        f.Draw(c, x + 2, y + 124, ItemName(held.displayName), col);
+        int32_t lo = 0, hi = 0;
+        if (e.handSelected == 1) {
+            LiveEntity other = e;        // DamageBandOf reads the first hand
+            other.weapon = held;
+            scene->DamageBandOf(other, &lo, &hi, nullptr, nullptr);
+        } else {
+            scene->DamageBandOf(e, &lo, &hi, nullptr, nullptr);
+        }
+        const WeaponMode* mode = held.Mode();
+        f.Draw(c, x + 2, y + 134, Fmt("%s %d-%d", m_loc.Get("equipMenu_Dmg").c_str(), lo, hi), col);
+        f.Draw(c, x + 82, y + 134,
+               Fmt("%s %d", m_loc.Get("equipMenu_Rng").c_str(),
+                   mode != nullptr ? static_cast<int32_t>(mode->maxRange) : 0),
+               col);
+        if (held.magazine > 0) {
+            std::string ammo = Fmt("%s %d/%d ", m_loc.Get("equipMenu_Ammo").c_str(), e.ammo,
+                                   held.magazine);
+            ammo += ItemName(held.ammoType);
+            f.Draw(c, x + 2, y + 144, ammo, col);
+        }
+    }
+    rule(158);
+    f.Draw(c, x + 19, y + 163, Fmt("%s %d", m_loc.Get("equipMenu_AC").c_str(), a.armorClass), col);
+    static const struct { const char* key; DamageType type; } kRows[6] = {
+        {"damage_normal", kDmgNormal},   {"damage_fire", kDmgFire},
+        {"damage_gas", kDmgGas},         {"damage_explode", kDmgExplode},
+        {"damage_energy", kDmgEnergy},   {"damage_electric", kDmgElectrical}};
+    for (int32_t i = 0; i < 6; ++i) {
+        f.Draw(c, x + 30, y + 173 + i * 10, m_loc.Get(kRows[i].key), col);
+        f.Draw(c, x + 80, y + 173 + i * 10,
+               Fmt("%d/%d%%", a.thresh[kRows[i].type], a.resist[kRows[i].type]), col);
+    }
+}
+
+// `FormatItemDescriptionTooltipText @0046dd60`.  Ammunition's two multipliers
+// aren't shown yet.
+void Ui::DescribeItem(Scene* scene, const LiveEntity::InvItem& item) {
+    const Scene::ItemFacts facts = scene->DescribeItem(item);
+    const std::string key = "desc_" + item.displayName;
+    m_infoTitle = ItemName(item.displayName);
+    m_infoText = m_loc.Get(m_loc.Has(key) ? key : std::string("desc_null"));
+    if (facts.strength > 0) {
+        m_infoText += "\\n" + Fill(m_loc.Get("itemReqStr"), "<num>", Fmt("%d", facts.strength));
+    }
+    if (item.cls == "Weapon" && !facts.ammoType.empty() && facts.ammoType != "none") {
+        m_infoText += "\\n" + Fill(m_loc.Get("itemAmmo"), "<type>", ItemName(facts.ammoType));
+    }
+    if (item.weight >= 1.0f) {
+        m_infoText += "\\n" + Fill(m_loc.Get("itemWeight"), "<num>",
+                                   Fmt("%d", static_cast<int32_t>(item.weight + 0.5f)));
+    }
+}
 
 // ---------------------------------------------------------------------------
-// MILESTONE 17: the loot window.
+// What is being looted or robbed, on the right.
 // ---------------------------------------------------------------------------
-// Two windows side by side, both of them decompiled in full this milestone:
-//
-//   `WLoot::WLoot @00495940` -- a `WPicture` on `gui/back/rloot`
-//   (`s_gui_back_rloot_00898e60`), carrying
-//     * a `WInvActor` list at rect (0xd3, 0xe)-(0x187, 0x1ca) = (211, 14)-(391,
-//       458), the container's own contents;
-//     * a `WEntityDisplay` at (0x20, 0x24)-(0xaa, 0xa4) = (32, 36)-(170, 164),
-//       the picture of the thing being looted;
-//     * a `WBOSButton` at (0x2a, 0x1b0) = (42, 432) captioned with the
-//       localised `equipMenu_takeAll` -- "TAKE ALL".
-//
-//   `WMultiEquipLoot::WMultiEquipLoot @004962a0` -- a bare `WWindow` at
-//   (400, 0)-(800, 0x1d8) = (400, 0)-(800, 472) carrying the SAME `WInvActor`
-//   rect (211, 14)-(391, 458), relative to its own origin, plus a
-//   `WItemDisplay` at (0x20, 0x24)-(0xb4, 0x10e) = (32, 36)-(180, 270).  That
-//   is the looting actor's own inventory.
-//
-// So the screen is 800 x 472 -- the same size as `equip.zar` -- and the two
-// list wells land at absolute x 211..391 and 611..791.  `rloot.zar` is the
-// left half's art; the right half has no picture of its own in the
-// constructor, so the same art is mirrored under it here and that is the one
-// thing on this screen that is a PORT CHOICE rather than a read literal.
-//
-// `WInvActor::RebuildInventoryItemList @00494760` is the list itself and is a
-// `WListItem` walk, not a grid -- the same finding as section 32.  Row height
-// is not in it (the child windows' rects come from `WIIBase::WIIBase`'s own
-// `guibig`/`guismall` cell, which this port does not decode); 24 px is the
-// equip screen's and is carried over, LABELLED.
 void Ui::DrawLoot(Scene* scene, Canvas* c) {
-    m_lootRowsL.clear();
-    m_lootRowsR.clear();
-    m_lootTakeAll = Rect();
-    m_lootDone = Rect();
     const int32_t target = scene->LootTarget();
     const int32_t actor = scene->LootActor();
     const std::vector<LiveEntity>& ents = scene->Entities();
     if (target < 0 || actor < 0 || static_cast<size_t>(target) >= ents.size() ||
         static_cast<size_t>(actor) >= ents.size()) {
-        m_screen = UiScreen::None;
+        SetScreen(UiScreen::None);
         return;
     }
-    const LiveEntity& box = ents[static_cast<size_t>(target)];
-    const LiveEntity& who = ents[static_cast<size_t>(actor)];
-
-    // The backdrop.  `WLoot`'s own `WPicture` names `gui/back/rloot`
-    // (`s_gui_back_rloot_00898e60`) and `WMultiEquipLoot` names no picture at
-    // all -- it is a bare `WWindow` at (400, 0)-(800, 472).  The shipped art
-    // settles what belongs under it: `rloot.zar` is 401 x 473 -- HALF the
-    // 800 x 472 the two windows span -- and the only other panel of exactly
-    // that size in `gui/back/` is `lequip.zar`, 401 x 473, which is not
-    // referenced by any decompiled function either.  The two together are the
-    // screen.  Which of the two goes on which side is INFERRED from the window
-    // rects, not read: `WLoot`, the container, is the left one because its
-    // `WBOSButton` sits at (42, 432) inside its own window, and the Take All
-    // recess in `rloot.zar` is at exactly that spot.
-    const Art* left = Res()->Image("gui/back/rloot.zar");
-    const Art* right = Res()->Image("gui/back/lequip.zar");
-    const int32_t w = 800, h = 472;
-    const Rect r = Modal(w, h);
-    c->SetClip(r.x0, r.y0, r.x1, r.y1);
-    if (left->ok) c->Blit(*left, r.x0, r.y0);
-    else c->Fill(r.x0, r.y0, r.x0 + 400, r.y1, 0x201c14u, 255);
-    if (right->ok) c->Blit(*right, r.x0 + 400, r.y0);
-    else c->Fill(r.x0 + 400, r.y0, r.x1, r.y1, 0x201c14u, 255);
-
-    auto drawList = [&](int32_t ox, const std::vector<LiveEntity::InvItem>& items,
-                        std::vector<Rect>* rows, int32_t scroll) {
-        const int32_t lx0 = r.x0 + ox + 211, ly0 = r.y0 + 14;
-        const int32_t lx1 = r.x0 + ox + 391, ly1 = r.y0 + 458;
-        const int32_t rowH = 28;   // the equip screen's; see the note above
-        for (size_t i = 0; i < items.size(); ++i) {
-            const int32_t ry = ly0 + 6 + static_cast<int32_t>(i) * rowH - scroll;
-            if (ry + rowH < ly0 || ry > ly1) continue;
-            Rect row;
-            row.x0 = lx0; row.y0 = ry; row.x1 = lx1; row.y1 = ry + rowH;
-            rows->push_back(row);
-            const bool over = m_mouseX >= row.x0 && m_mouseX < row.x1 && m_mouseY >= row.y0 &&
-                              m_mouseY < row.y1;
-            if (over) {
-                c->Fill(row.x0, row.y0, row.x1, row.y1, m_style.selectionFill, 40);
-                // `WIIBase::BuildItemTooltipText @00490360`: "%s<Cw>x%d<C_>".
-                m_tooltip = items[i].displayName;
-                if (items[i].count >= 2) m_tooltip += Fmt("  x%d", items[i].count);
-            }
-            {   // MILESTONE 18: `WIIBase::Draw`'s `guismall` icon.
-                const int32_t cx0 = c->clip[0], cy0 = c->clip[1], cx1 = c->clip[2],
-                              cy1 = c->clip[3];
-                c->SetClip(std::max(cx0, row.x0), std::max(cy0, row.y0),
-                           std::min(cx1, row.x0 + 66), std::min(cy1, row.y1));
-                DrawItemIcon(scene, c, items[i].spritePath, false, row.x0 + 2, row.y0, 64, rowH);
-                c->SetClip(cx0, cy0, cx1, cy1);
-            }
-            m_style.lite.Draw(c, row.x0 + 70, ry + 8, items[i].displayName,
-                              over ? m_style.buttonText : m_style.windowText);
-            if (items[i].count >= 2) {
-                m_style.lite.DrawAligned(c, row.x0, ry + 8, row.x1 - 6, ry + 20,
-                                         Fmt("x%d", items[i].count), m_style.windowText, 1);
-            }
-        }
-        if (items.empty()) {
-            m_style.lite.DrawAligned(c, lx0, ly0 + 10, lx1, ly0 + 26, m_loc.Get("log_empty"),
-                                     0x606060u, 2);
-        }
-    };
-
-    // The left half: what is being looted.  `WEntityDisplay` at (32, 36) shows
-    // the entity; this port has no item-sprite path into the UI (section 35's
-    // standing placeholder) and puts the name and the weight there instead.
-    drawList(0, box.inventory, &m_lootRowsL, m_lootScrollL);
-    {
-        float wt = 0.0f;
-        for (const LiveEntity::InvItem& it : box.inventory) {
-            wt += it.weight * static_cast<float>(it.count);
-        }
-        m_style.medium.DrawAligned(c, r.x0 + 32, r.y0 + 36, r.x0 + 170, r.y0 + 60,
-                                   box.ShownName(), m_style.buttonText, 2);
-        const char* what = box.isContainer       ? "Container"
-                           : box.dead            ? "Corpse"
-                           : scene->LootIsSteal() ? ""
-                                                  : "Item";
-        m_style.lite.DrawAligned(c, r.x0 + 32, r.y0 + 62, r.x0 + 170, r.y0 + 78, what,
-                                 m_style.windowText, 2);
-        if (box.isContainer && box.maxWeight > 0) {
-            // `Container.maxweight` -- the one weight limit the game enforces
-            // (`Container::AddToInventory @005ac050`, `log_tooHeavy`).
-            m_style.lite.DrawAligned(c, r.x0 + 32, r.y0 + 80, r.x0 + 170, r.y0 + 96,
-                                     m_loc.Get("equipMenu_weight") +
-                                         Fmt(" %.0f/%d", static_cast<double>(wt), box.maxWeight),
-                                     m_style.windowText, 2);
-        }
-    }
-    // `equipMenu_takeAll` at (42, 432).  `WSteal::WSteal @004d9a60`, the same
-    // panel over a living mark, builds the list and the picture but no button.
+    DrawSquadPanel(scene, c, actor);
+    Rect r;
+    PanelOrigin(m_W, m_H, true, &r.x0, &r.y0);
+    const Art* back = Res()->Image("gui/back/rloot.zar");
+    if (back->ok) c->Blit(*back, r.x0, r.y0);
+    else c->Fill(r.x0, r.y0, r.x0 + kPanelW, r.y0 + kPanelH, 0x201c14u, 255);
+    DrawPortrait(scene, c, ents[static_cast<size_t>(target)], r.x0 + 32, r.y0 + 36, r.x0 + 170,
+                 r.y0 + 164);
+    DrawItemPane(scene, c, &m_packs[1], r.x0 + 211, r.y0 + 14, target);
+    // The steal window has no Take All.
+    m_takeAll = Rect();
     if (!scene->LootIsSteal()) {
-        const Art* up = Res()->Image("gui/btn/med_up.zar");
-        m_lootTakeAll.x0 = r.x0 + 42;
-        m_lootTakeAll.y0 = r.y0 + 432;
-        m_lootTakeAll.x1 = m_lootTakeAll.x0 + (up->ok ? up->w : 120);
-        m_lootTakeAll.y1 = m_lootTakeAll.y0 + (up->ok ? up->h : 24);
-        if (up->ok) c->Blit(*up, m_lootTakeAll.x0, m_lootTakeAll.y0);
-        m_style.medium.DrawAligned(c, m_lootTakeAll.x0, m_lootTakeAll.y0, m_lootTakeAll.x1,
-                                   m_lootTakeAll.y1, m_loc.Get("equipMenu_takeAll"),
-                                   m_style.buttonText, 2);
+        m_takeAll = BosButton(c, r.x0 + 42, r.y0 + 432, m_loc.Get("equipMenu_takeAll"));
     }
-
-    // The right half: the looting actor.  `WItemDisplay` at (32, 36).
-    drawList(400, who.inventory, &m_lootRowsR, m_lootScrollR);
-    {
-        m_style.medium.DrawAligned(c, r.x0 + 432, r.y0 + 36, r.x0 + 580, r.y0 + 60,
-                                   who.ShownName(), m_style.buttonText, 2);
-        // `Actor::GetWeight @005550c0` against `ST * 25`
-        // (`Attributes::SumFinalAttributes @006088d0`).  An actor is never
-        // REFUSED a transfer -- `Actor::AddToInventory @00555180` only raises
-        // the `encumbered` event -- so this is a readout, not a gate.
-        m_style.lite.DrawAligned(c, r.x0 + 432, r.y0 + 62, r.x0 + 580, r.y0 + 78,
-                                 m_loc.Get("equipMenu_weight") +
-                                     Fmt(" %.0f/%d",
-                                         static_cast<double>(scene->CarriedWeight(who)),
-                                         scene->CarryCapacity(who)),
-                                 m_style.windowText, 2);
-        if (scene->IsEncumbered(who)) {
-            m_style.lite.DrawAligned(c, r.x0 + 432, r.y0 + 80, r.x0 + 580, r.y0 + 96,
-                                     m_loc.Get("ent_encumbered"), 0xc04040u, 2);
-        }
-    }
-    // A Done button.  `WLoot` has no close button of its own -- the original
-    // closes the window from `WLoot::Update @00495ce0`, which watches the
-    // container's `Action` string and calls `SetActiveGameWindowMode(0)` the
-    // moment it stops being open -- so this rect is a PORT ADDITION, put in the
-    // right half's mirror of the Take All position.
-    {
-        const Art* up = Res()->Image("gui/btn/med_up.zar");
-        m_lootDone.x0 = r.x0 + 442;
-        m_lootDone.y0 = r.y0 + 432;
-        m_lootDone.x1 = m_lootDone.x0 + (up->ok ? up->w : 120);
-        m_lootDone.y1 = m_lootDone.y0 + (up->ok ? up->h : 24);
-        if (up->ok) c->Blit(*up, m_lootDone.x0, m_lootDone.y0);
-        m_style.medium.DrawAligned(c, m_lootDone.x0, m_lootDone.y0, m_lootDone.x1, m_lootDone.y1,
-                                   m_loc.Get("gameMenu_done"), m_style.buttonText, 2);
-    }
-    m_trace += Fmt("loot target=%d actor=%d left=%zu right=%zu takeAll=(%d,%d,%d,%d)\n", target,
-                   actor, box.inventory.size(), who.inventory.size(), m_lootTakeAll.x0,
-                   m_lootTakeAll.y0, m_lootTakeAll.x1, m_lootTakeAll.y1);
-    c->SetClip(0, 0, m_W, m_H);
+    DrawFilterMenu(c);
+    m_trace += Fmt("loot target=%d actor=%d theirs=%zu ours=%zu takeAll=(%d,%d,%d,%d)\n", target,
+                   actor, ents[static_cast<size_t>(target)].inventory.size(),
+                   ents[static_cast<size_t>(actor)].inventory.size(), m_takeAll.x0, m_takeAll.y0,
+                   m_takeAll.x1, m_takeAll.y1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1944,6 +1943,13 @@ bool Ui::MouseMove(int32_t x, int32_t y) {
             }
         }
     }
+    if (m_scrollDrag >= 0) {
+        // The thumb follows the pointer.
+        ItemPane& p = m_packs[m_scrollDrag];
+        const int32_t view = p.list.y1 - p.list.y0;
+        p.scroll = (y - m_scrollGrab - p.list.y0) * p.height / std::max(1, view);
+        p.scroll = std::max(0, std::min(p.scroll, p.height - view));
+    }
     if (m_drag.pressed) {
         m_drag.x = x;
         m_drag.y = y;
@@ -1971,37 +1977,14 @@ int32_t Ui::HitSlot(Scene* scene, int32_t x, int32_t y, int32_t* entityOut) cons
         }
         return -2;
     }
-    if (m_screen != UiScreen::Inventory) return -2;
-    for (size_t i = 0; i < m_slotRects.size(); ++i) {
-        const Rect& r = m_slotRects[i];
-        if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) return static_cast<int32_t>(i);
-    }
-    for (size_t i = 0; i < m_invRows.size(); ++i) {
-        const Rect& r = m_invRows[i];
-        if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) {
-            return 3 + static_cast<int32_t>(i);
-        }
-    }
-    return -2;
-}
-
-int32_t Ui::HitLootRow(int32_t x, int32_t y, int32_t* side) const {
-    for (size_t i = 0; i < m_lootRowsL.size(); ++i) {
-        const Rect& r = m_lootRowsL[i];
-        if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) {
-            *side = 0;
-            return static_cast<int32_t>(i);
-        }
-    }
-    for (size_t i = 0; i < m_lootRowsR.size(); ++i) {
-        const Rect& r = m_lootRowsR[i];
-        if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) {
-            *side = 1;
-            return static_cast<int32_t>(i);
-        }
-    }
-    *side = -1;
-    return -1;
+    if (m_screen != UiScreen::Inventory && m_screen != UiScreen::Loot) return -2;
+    const ItemPane& pack = m_packs[0];
+    if (pack.entity < 0) return -2;
+    *entityOut = pack.entity;
+    if (Inside(m_armourSlot, x, y)) return 2;
+    const int32_t cell = CellAt(pack.cells, x, y);
+    if (cell >= 0) return 3 + cell;
+    return Inside(pack.list, x, y) ? 3 + static_cast<int32_t>(pack.cells.size()) : -2;
 }
 
 bool Ui::MouseDown(Scene* scene, int32_t x, int32_t y, bool right) {
@@ -2134,50 +2117,8 @@ bool Ui::MouseDown(Scene* scene, int32_t x, int32_t y, bool right) {
         }
     }
 
-    // MILESTONE 17: the loot window.  It is modal over the world, like the
-    // other full-screen windows.
-    if (m_screen == UiScreen::Loot && !right && !inBar) {
-        if (x >= m_lootDone.x0 && x < m_lootDone.x1 && y >= m_lootDone.y0 &&
-            y < m_lootDone.y1) {
-            scene->CloseLoot();
-            m_screen = UiScreen::None;
-            return true;
-        }
-        if (x >= m_lootTakeAll.x0 && x < m_lootTakeAll.x1 && y >= m_lootTakeAll.y0 &&
-            y < m_lootTakeAll.y1) {
-            std::string why;
-            const int32_t n = scene->TakeAll(scene->LootTarget(), scene->LootActor(), &why);
-            PushMessage(Fmt("%s: %d items", m_loc.Get("equipMenu_takeAll").c_str(), n));
-            if (!why.empty() && n == 0) PushMessage(why);
-            return true;
-        }
-        int32_t side = -1;
-        const int32_t row = HitLootRow(x, y, &side);
-        if (row >= 0) {
-            // `WIIBase::HandleMouseEvent @00490870` stores the press point; the
-            // drag only begins once `CheckDragThresholdExceeded @00490600`'s
-            // `100 < dx*dx + dy*dy` is met.  A press that never exceeds it is a
-            // click, which transfers the whole stack -- the original would put
-            // `WLoot::PromptItemQuantityToLoot @004a57d0` up for a stack of more
-            // than one, and that prompt window is not drawn here.
-            m_drag.pressed = true;
-            m_drag.active = false;
-            m_drag.pressX = x;
-            m_drag.pressY = y;
-            m_drag.x = x;
-            m_drag.y = y;
-            m_drag.fromEntity = side == 0 ? scene->LootTarget() : scene->LootActor();
-            m_drag.fromSlot = -1;
-            m_drag.lootSide = side;
-            m_drag.lootRow = row;
-            const std::vector<LiveEntity>& es = scene->Entities();
-            const size_t owner = static_cast<size_t>(m_drag.fromEntity);
-            if (owner < es.size() && static_cast<size_t>(row) < es[owner].inventory.size()) {
-                m_drag.label = es[owner].inventory[static_cast<size_t>(row)].displayName;
-            }
-            return true;
-        }
-        return true;   // the window is modal
+    if ((m_screen == UiScreen::Inventory || m_screen == UiScreen::Loot) && !inBar) {
+        return PackMouseDown(scene, x, y, right);
     }
 
     if (!right) {
@@ -2193,11 +2134,8 @@ bool Ui::MouseDown(Scene* scene, int32_t x, int32_t y, bool right) {
             m_drag.fromEntity = ent;
             m_drag.fromSlot = slot;
             const LiveEntity& e = scene->Entities()[static_cast<size_t>(ent)];
-            if (slot == 0) m_drag.label = e.weapon.displayName;
-            else if (slot == 1) m_drag.label = e.weapon2.displayName;
-            else if (slot == 2) m_drag.label = e.armour.displayName;
-            else if (static_cast<size_t>(slot - 3) < e.inventory.size())
-                m_drag.label = e.inventory[static_cast<size_t>(slot - 3)].displayName;
+            if (slot == 0) m_drag.label = ItemName(e.weapon.displayName);
+            else if (slot == 1) m_drag.label = ItemName(e.weapon2.displayName);
             return true;
         }
     }
@@ -2238,6 +2176,7 @@ bool Ui::MouseDown(Scene* scene, int32_t x, int32_t y, bool right) {
 bool Ui::MouseUp(Scene* scene, int32_t x, int32_t y, bool right) {
     m_mouseX = x;
     m_mouseY = y;
+    m_scrollDrag = -1;
     if (right || !m_drag.pressed) {
         m_drag.pressed = false;
         m_drag.active = false;
@@ -2246,27 +2185,9 @@ bool Ui::MouseUp(Scene* scene, int32_t x, int32_t y, bool right) {
     const bool wasDragging = m_drag.active;
     m_drag.pressed = false;
     m_drag.active = false;
-    // MILESTONE 17: a loot transfer.  Either half of the window sends to the
-    // other; a plain click sends to the other half too, which is what makes
-    // "click an item to take it" work without the quantity prompt.
-    if (m_drag.lootSide >= 0) {
-        const int32_t fromSide = m_drag.lootSide;
-        const int32_t row = m_drag.lootRow;
-        m_drag.lootSide = -1;
+    if (m_drag.lootRow >= 0 || m_drag.fromSlot >= 2 || (wasDragging && y < BarY())) {
+        PackMouseUp(scene, x, y, wasDragging);
         m_drag.lootRow = -1;
-        int32_t dropSide = -1;
-        if (wasDragging) {
-            int32_t dummy = -1;
-            HitLootRow(x, y, &dropSide);
-            (void)dummy;
-            if (dropSide < 0) {
-                // A drop anywhere in the other half's column still counts.
-                dropSide = x >= Modal(800, 472).x0 + 400 ? 1 : 0;
-            }
-            if (dropSide == fromSide) return true;   // dropped back on itself
-        }
-        std::string why;
-        if (!scene->LootTransfer(fromSide == 0, row, 0, &why)) PushMessage(why);
         return true;
     }
     if (!wasDragging) {
@@ -2281,14 +2202,195 @@ bool Ui::MouseUp(Scene* scene, int32_t x, int32_t y, bool right) {
     int32_t ent = -1;
     const int32_t slot = HitSlot(scene, x, y, &ent);
     if (slot == -2 || ent != m_drag.fromEntity) return true;
-    std::string why;
-    if (!scene->MoveItem(m_drag.fromEntity, m_drag.fromSlot, slot, &why)) {
-        PushMessage(why);
-    } else {
-        PushMessage(m_drag.label + " -> " +
-                    (slot == 0 ? "left hand"
-                               : slot == 1 ? "right hand" : slot == 2 ? "armour" : "pack"));
+    Equip(scene, m_drag.fromEntity, m_drag.fromSlot, slot);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// The mouse on the equipment panel.
+// ---------------------------------------------------------------------------
+bool Ui::Inside(const Rect& r, int32_t x, int32_t y) {
+    return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1;
+}
+
+int32_t Ui::CellAt(const std::vector<Rect>& cells, int32_t x, int32_t y) {
+    for (size_t i = 0; i < cells.size(); ++i) {
+        if (Inside(cells[i], x, y)) return static_cast<int32_t>(i);
     }
+    return -1;
+}
+
+// A `WBOSButton @0065bcb0` with the medium plate.
+Ui::Rect Ui::BosButton(Canvas* c, int32_t x, int32_t y, const std::string& label) {
+    const Art* plate = Res()->Image("gui/btn/med/0.zar");
+    const Rect r = {x, y, x + (plate->ok ? plate->w : 152), y + (plate->ok ? plate->h : 24)};
+    const bool over = Inside(r, m_mouseX, m_mouseY);
+    if (plate->ok) c->Blit(*plate, x, y);
+    const Art* lamp = Res()->Image(over ? "gui/btn/med/dn.zar" : "gui/btn/med/up.zar");
+    if (lamp->ok) c->Blit(*lamp, x, y);
+    m_style.medium.DrawAligned(c, x + kBosLabelMed.x0, y + kBosLabelMed.y0, x + kBosLabelMed.x1,
+                               y + kBosLabelMed.y1, label,
+                               over ? m_style.selectionFill : m_style.bosText, 0);
+    return r;
+}
+
+bool Ui::PackMouseDown(Scene* scene, int32_t x, int32_t y, bool right) {
+    if (m_filterOpen >= 0) {
+        // The menu takes the next click wherever it lands.
+        ItemPane& p = m_packs[m_filterOpen];
+        const Rect menu = {p.filter.x0, p.filter.y1, p.filter.x1,
+                           p.filter.y1 + kCategoryCount * kFilterRow};
+        if (!right && Inside(menu, x, y)) {
+            p.category = (y - menu.y0) / kFilterRow;
+            p.scroll = 0;
+        }
+        m_filterOpen = -1;
+        return true;
+    }
+    const std::vector<LiveEntity>& ents = scene->Entities();
+    if (right) {
+        // A right click sends the whole stack across the loot window
+        // (`WSquadEquip`'s list and `WLoot`'s, @0046f520 and @00495fd0).
+        for (int32_t side = 0; side < 2 && m_screen == UiScreen::Loot; ++side) {
+            const int32_t i = CellAt(m_packs[side].cells, x, y);
+            std::string why;
+            if (i >= 0 && !scene->LootTransfer(side == 1, i, 0, &why)) PushMessage(why);
+            if (i >= 0) break;
+        }
+        return true;
+    }
+    if (Inside(m_packDone, x, y)) {
+        if (m_screen == UiScreen::Loot) scene->CloseLoot();
+        SetScreen(UiScreen::None);
+        return true;
+    }
+    if (Inside(m_takeAll, x, y)) {
+        std::string why;
+        const int32_t n = scene->TakeAll(scene->LootTarget(), scene->LootActor(), &why);
+        PushMessage(Fmt("%s: %d items", m_loc.Get("equipMenu_takeAll").c_str(), n));
+        if (!why.empty()) PushMessage(why);
+        return true;
+    }
+    for (int32_t side = 0; side < 2; ++side) {
+        ItemPane& p = m_packs[side];
+        if (p.entity < 0) continue;
+        if (Inside(p.filter, x, y)) {
+            m_filterOpen = side;
+            return true;
+        }
+        if (Inside(p.bar, x, y)) {
+            m_scrollDrag = side;
+            m_scrollGrab = y - p.bar.y0;
+            return true;
+        }
+        const int32_t view = p.list.y1 - p.list.y0;
+        if (p.height > view && x >= p.list.x1 - kScrollW && Inside(p.list, x, y)) {
+            // RECONSTRUCTION: a click beside the thumb moves by one view.
+            p.scroll += y < p.bar.y0 ? -view : view;
+            return true;
+        }
+    }
+    // Back from an item's description to the numbers.  RECONSTRUCTION.
+    if (Inside(m_infoPane, x, y)) {
+        m_infoEntity = -1;
+        return true;
+    }
+
+    const int32_t theirs = CellAt(m_packs[1].cells, x, y);
+    int32_t owner = -1;
+    const int32_t slot = theirs >= 0 ? -1 : HitSlot(scene, x, y, &owner);
+    if (theirs >= 0) owner = m_packs[1].entity;
+    if (owner < 0 || static_cast<size_t>(owner) >= ents.size()) return true;
+    const LiveEntity& e = ents[static_cast<size_t>(owner)];
+    const int32_t item = theirs >= 0 ? theirs : slot - 3;
+    const bool inPack = item >= 0 && static_cast<size_t>(item) < e.inventory.size();
+    if (!inPack && !(slot == 2 && e.armour.valid)) return true;
+    m_drag = DragState();
+    m_drag.pressed = true;
+    m_drag.pressX = m_drag.x = x;
+    m_drag.pressY = m_drag.y = y;
+    m_drag.fromEntity = owner;
+    m_drag.fromSlot = slot;
+    m_drag.lootRow = theirs;
+    m_drag.label = ItemName(inPack ? e.inventory[static_cast<size_t>(item)].displayName
+                                   : e.armour.displayName);
+    return true;
+}
+
+void Ui::PackMouseUp(Scene* scene, int32_t x, int32_t y, bool dragged) {
+    const int32_t owner = m_drag.fromEntity;
+    if (owner < 0 || static_cast<size_t>(owner) >= scene->Entities().size()) return;
+    const LiveEntity& e = scene->Entities()[static_cast<size_t>(owner)];
+    std::string why;
+    if (dragged) {
+        const bool onBar = y >= BarY();
+        const bool ontoOurs = !onBar && x < m_W / 2;
+        if (m_drag.lootRow >= 0) {
+            if (ontoOurs && !scene->LootTransfer(true, m_drag.lootRow, 0, &why)) PushMessage(why);
+            return;
+        }
+        if (!ontoOurs && !onBar) {
+            if (m_screen == UiScreen::Loot && m_drag.fromSlot >= 3 &&
+                !scene->LootTransfer(false, m_drag.fromSlot - 3, 0, &why)) {
+                PushMessage(why);
+            }
+            return;
+        }
+        int32_t to = -1;
+        const int32_t slot = HitSlot(scene, x, y, &to);
+        if (slot != -2 && to == owner && !(slot >= 3 && m_drag.fromSlot >= 3)) {
+            Equip(scene, owner, m_drag.fromSlot, slot);
+        }
+        return;
+    }
+
+    // A click describes the item, and a second one puts it on
+    // (`WSquadEquip`'s list, @0046f520, and its armour slot, @00470290).
+    const int32_t cell = m_drag.lootRow >= 0 ? 1000 + m_drag.lootRow : m_drag.fromSlot;
+    const bool twice = cell == m_lastCell && m_nowMs - m_cellClickMs < 400;
+    m_lastCell = twice ? -1 : cell;
+    m_cellClickMs = m_nowMs;
+    LiveEntity::InvItem item;
+    if (m_drag.lootRow >= 0) {
+        item = e.inventory[static_cast<size_t>(m_drag.lootRow)];
+    } else if (m_drag.fromSlot == 2) {
+        item.cls = "Armour";
+        item.displayName = e.armour.displayName;
+        item.entPath = e.armour.path;
+    } else {
+        item = e.inventory[static_cast<size_t>(m_drag.fromSlot - 3)];
+    }
+    m_infoEntity = m_packs[0].entity;
+    DescribeItem(scene, item);
+    if (!twice || m_drag.lootRow >= 0) return;
+    if (m_drag.fromSlot == 2) Equip(scene, owner, 2, 3);
+    else if (item.cls == "Weapon") Equip(scene, owner, m_drag.fromSlot, e.handSelected);
+    else if (item.cls == "Armour" || item.cls == "Armor") Equip(scene, owner, m_drag.fromSlot, 2);
+    // Anything else would be used, which the port can't do yet.
+}
+
+bool Ui::Equip(Scene* scene, int32_t entity, int32_t from, int32_t to) {
+    const LiveEntity& e = scene->Entities()[static_cast<size_t>(entity)];
+    std::string why;
+    const bool full = to == 2 ? e.armour.valid
+                              : (to == 0 || to == 1) && !e.unarmedHand[to] &&
+                                    (to == 0 ? e.weapon.valid : e.weapon2.valid);
+    if (full && from >= 3) {
+        // What is there goes to the pack first, but only for something that fits.
+        const std::string cls = e.inventory[static_cast<size_t>(from - 3)].cls;
+        const bool fits = to == 2 ? cls == "Armour" || cls == "Armor" : cls == "Weapon";
+        // Its stack may grow, but nothing before `from` moves.
+        if (fits && !scene->MoveItem(entity, to, 3 + static_cast<int32_t>(e.inventory.size()),
+                                     &why)) {
+            PushMessage(why);
+            return false;
+        }
+    }
+    if (!scene->MoveItem(entity, from, to, &why)) {
+        PushMessage(why);
+        return false;
+    }
+    m_infoEntity = -1;
     return true;
 }
 

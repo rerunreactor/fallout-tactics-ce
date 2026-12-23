@@ -79,7 +79,7 @@ It was checked against the code. In the source, every approximation is labelled 
 
 - Everything is drawn with the game's own fonts, style file, art and cursors:
   - the game bar;
-  - the inventory and equip screen;
+  - the inventory: the original's panel, with item pictures, a category filter, numbers and descriptions;
   - the character sheet, Pip-Boy, skilldex and in-mission menu;
   - the loot window, tooltips and the message list.
 - Text comes from the game's locale files.
@@ -203,7 +203,13 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 
 - **Layouts.** Many are measured from reference footage of the original: the minimap's zoom levels, the hit-point bar colours, the end-turn panel, the menu and skilldex positions, and tooltips.
 - **Options.** The in-mission Options page shows only the four volume settings.
-- **Loot window.** Takes whole stacks; it has no quantity prompt. Its Done button is ours.
+- **Inventory.** These are missing:
+  - using an item from the pack, such as a stimpak;
+  - dropping an item on the ground, or giving it by dropping it on a squad member's tab;
+  - the prompt for how many of a stack to move (whole stacks move);
+  - ammunition's damage and penetration in its description.
+
+  The filter menu's frame, and a click on the description to go back to the numbers, are guesses.
 
 ### Campaign
 
