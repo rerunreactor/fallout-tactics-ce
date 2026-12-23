@@ -41,6 +41,8 @@ It was checked against the code. In the source, every approximation is labelled 
   - critical chance and critical effects, and the single-player rule that spares the squad: no critical lands on a target without a BaseAI while the world clock reads under three game days, which is all of a mission in practice;
   - weapon modes: a weapon starts in its strongest mode when it's equipped, which for an automatic one is the burst. Enemies choose again every two seconds, and drop to single shots with fewer than 10 spare rounds or when a burst would hit more friend than foe;
   - both hands: an attack comes from the selected one, and each hand's weapon keeps its own rounds, in saves too;
+  - ammunition: a weapon is loaded from its owner's pack when it's equipped or reloaded, and its rounds go back there when it's put away. What enemies carry is all they have, and it's left on the body;
+  - enemies' hands: every two seconds, an enemy puts away a gun it has no rounds for, and changes to the other hand or its fists. From a short weapon it changes to one that reaches further;
   - burst and spray allotment;
   - the shotgun cone's range multiplier;
   - blasts: grenades, rockets and the other weapons with a damage radius hit everyone within it, the thrower included, and each target rolls its own chance. A missed throw or rocket still explodes, off target;
@@ -227,7 +229,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
 | What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
 | Campaign clock | One game minute per world-map pixel travelled. | Nothing found reads the original's campaign clock. |
-| Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds. | There's no quartermaster window yet. |
+| Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds that fit the weapon in hand. | There's no quartermaster window yet. |
 
 ### Sound
 
@@ -279,7 +281,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
-| Enemies' weapons | Enemies pick a mode, but they don't swap hands, put an empty weapon away, or take a better one from the pack or the ground (the rest of `ChooseWeaponModeAvoidingFriendlyFire@00520ac0`). |
+| Enemies' weapons | Enemies pick a mode and a hand, but they don't take a better weapon from the pack or the ground (`SphereSearch_2@005224c0`). |
 | Radiation and poison | The points that food, drink and chems add or take away are counted and saved, but nothing else adds any and they do no harm yet (`Actor::ApplyPoisonDamage@0057c000`). |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from the ten under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
