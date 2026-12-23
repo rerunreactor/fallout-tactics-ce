@@ -442,8 +442,8 @@ void WriteCampaignSection(Writer& w, const CampaignState& s) {
         w.Token("<random_force>", 2);
         w.Str(fd.name);
         w.Str(fd.align);
-        w.I32(fd.minLevel);
-        w.I32(fd.maxLevel);
+        w.I32(fd.least);
+        w.I32(fd.most);
         w.U8(fd.enabled ? 1 : 0);
         w.I32(static_cast<int32_t>(fd.members.size()));
         for (const ForceMember& m : fd.members) w.Str(m.entPath);
@@ -506,7 +506,7 @@ void WriteCampaignSection(Writer& w, const CampaignState& s) {
     // off the end of the block.  The layout below is read straight off the
     // shipped save's own 598 tail bytes, which it now accounts for in full.
     w.Str(s.missionNameKey);  // "mission_name_01" in the shipped save
-    w.I32(10);                // +0x18
+    w.I32(s.campaignLevel);   // +0x18
     w.I32(0);                 // +0xe1
     w.I32(0);                 // +0xf1
     w.I32(1);                 // +0x14
@@ -905,6 +905,10 @@ bool CampaignState::LoadSave(const std::string& path, std::string* errorOut) {
         roster.clear();
         std::fprintf(stderr, "load: no roster section -- a save from the shipped game\n");
     }
+    const bool started = std::any_of(cores.begin(), cores.end(), [](const CoreMission& c) {
+        return c.state == MissionState::Visited;
+    });
+    if (started && !roster.empty()) campaignLevel = roster.front().level;
     saveLabel = h.name;
     playerName = h.playerName;
     missionName = h.missionName;

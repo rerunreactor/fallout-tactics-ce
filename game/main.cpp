@@ -1401,6 +1401,7 @@ void HarvestRosterFromScene() {
     // Every member already has the mission's experience: `ActionAddExperience`
     // gives each of the player's actors the whole amount (see the script).
     HarvestSquadIntoRoster();
+    if (!g.camp.roster.empty()) g.camp.campaignLevel = g.camp.roster.front().level;
     g.camp.reputation += g.scenep->Script().Reputation();
     for (const auto& kv : g.scenep->Script().CVars()) {
         g.camp.SetVar(kv.first, kv.second);
@@ -1408,7 +1409,7 @@ void HarvestRosterFromScene() {
 }
 
 bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
-                          const std::vector<std::string>& extraSpawn);
+                          const std::vector<EncounterForce>& forces);
 
 void CampaignLeaveMission();
 
@@ -1923,7 +1924,7 @@ void PaintLoadingScreen(const std::string& misPath, float progress) {
 }
 
 bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
-                          const std::vector<std::string>& extraSpawn) {
+                          const std::vector<EncounterForce>& forces) {
     SceneOptions opt = g.camOpt;
     // A restored mission brings its own entities -- the squad among them, in
     // the positions the save recorded -- so the map's SpawnPoint must NOT be
@@ -1964,7 +1965,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     } else {
         ApplyRosterToScene();
     }
-    (void)extraSpawn;   // the encounter force is spawned by the map's own script
+    if (!restoring && !forces.empty()) g.scenep->PlaceEncounter(forces);
     g.camMission = misPath;
     g.camMissionCore = coreIndex;
     g.camp.currentMission = misPath;
@@ -2641,7 +2642,7 @@ void CampaignFrame(int64_t deltaMs) {
             const EncounterRoll r = g.camPending;
             g.camPending = EncounterRoll();
             const int32_t core = g.camp.MeetSpecial(r.special);
-            if (!r.mapPath.empty()) CampaignEnterMission(r.mapPath, core, r.spawn);
+            if (!r.mapPath.empty()) CampaignEnterMission(r.mapPath, core, r.forces);
         }
     } else if (g.camScreen == CampaignScreen::WorldMap && g.camp.travelling) {
         const EncounterRoll r = g.camp.Step(static_cast<double>(deltaMs));
@@ -2891,6 +2892,20 @@ void RunCamScript() {
             } else {
                 g.camUi->SetStatus("no mission here");
             }
+        } else if (verb == "encounter") {
+            // The map, then the forces' names, each after a "+".
+            EncounterRoll r;
+            const size_t plus = arg.find('+');
+            r.mapPath = arg.substr(0, plus);
+            for (size_t at = plus; at != std::string::npos;) {
+                const size_t next = arg.find('+', at + 1);
+                const std::string name = arg.substr(at + 1, next - at - 1);
+                for (const ForceDef& f : g.camp.file.forces) {
+                    if (f.name == name) r.forces.push_back(g.camp.RollForce(f));
+                }
+                at = next;
+            }
+            CampaignEnterMission(r.mapPath, -1, r.forces);
         } else if (verb == "exit") {
             CampaignLeaveMission();
         } else if (verb == "save") {

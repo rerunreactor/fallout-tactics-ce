@@ -40,6 +40,7 @@
 
 #include "ai.h"
 #include "combat.h"
+#include "encounter.h"
 #include "ent.h"
 #include "move.h"
 #include "shared.h"
@@ -83,6 +84,9 @@ constexpr int16_t kDefaultSequenceDelayMs = 66;
 // is eight world units -- a little over a tile -- and is enough to seat a
 // six-member squad around one point.
 constexpr int32_t kFreeTileRings = 8;
+// The same for an actor put on the map (`FindClearPlacementPositionNearPoint
+// @00506820`): 32 m.
+constexpr int32_t kPlaceActorRings = 128;
 
 // How many consecutive ticks an actor stands blocked before it replans.
 // RECONSTRUCTION: the original replans off the blocker recorded at the search
@@ -703,6 +707,9 @@ public:
     const std::vector<std::string>& Log() const { return m_log; }
     void ClearLog() { m_log.clear(); }
     void SeedRng(uint32_t seed) { m_rng.Seed(seed); }
+    // Puts a random encounter's forces on the map the squad has just entered
+    // (`World::SpawnRandomEncounterEntities @004f7690`).
+    void PlaceEncounter(const std::vector<EncounterForce>& forces);
     // MILESTONE 14.  Render-side interpolation of moving entities, on by
     // default.  A PORT ADDITION, not original behaviour: see
     // kInterpSnapWorldUnits and NOTES.md section 72.
@@ -1282,6 +1289,13 @@ private:
     };
     std::vector<DroppedItem> m_dropped;
     void PutOnGround(const LiveEntity::InvItem& item, const int32_t world[3]);
+    // Adds a record to the map's table, as `className`, and returns its slot.
+    int32_t AddRecord(EntityInstance rec, const std::string& className);
+    // The same for something that stands on the map.  Returns its index among
+    // the live entities, or -1 when it has nothing to draw.
+    int32_t AddEntity(EntityInstance rec, const std::string& className);
+    int32_t PlaceUnit(const EncounterUnit& unit, int32_t player, const float at[3],
+                      const float team[5]);
     void LayDroppedItems();
     bool CanLieOnGround(const std::string& entPath);
     void RefreshEntityFrame(LiveEntity& e);
@@ -1297,7 +1311,7 @@ private:
     // `Entity::Entity_FindNearestFreeGroundTileAndReposition @00587690`.
     bool ActorBoxFree(const LiveEntity& e, int32_t wx, int32_t wz, bool ignoreActors) const;
     bool FindNearestFreeGroundTile(const LiveEntity& e, int32_t wx, int32_t wz, int32_t* outX,
-                                   int32_t* outZ) const;
+                                   int32_t* outZ, int32_t rings = kFreeTileRings) const;
     void SetEntityWorldPos(LiveEntity& e, const float pos[3]);
     // MILESTONE 14: the render-side interpolation pass, run at the top of
     // Render().  A PORT ADDITION; see kInterpSnapWorldUnits.

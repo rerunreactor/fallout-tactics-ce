@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "combat.h"
+#include "encounter.h"
 #include "esh.h"
 
 namespace game {
@@ -63,8 +64,7 @@ struct ForceMember {
 struct ForceDef {
     std::string name;
     std::string align;      // "critter" / "bad" / "good" / ...
-    int32_t minLevel = 0;   // the squad-level band this force may be rolled for
-    int32_t maxLevel = 0;
+    int32_t least = 0, most = 0;    // how many turn up
     bool enabled = false;
     std::string cdCode;     // "Z", "A".."E" -- which CD the art is on
     std::vector<ForceMember> members;
@@ -246,8 +246,7 @@ struct EncounterRoll {
     std::string mapPath;
     int32_t roll = 0, threshold = 0;
     int32_t special = -1;             // index into CampaignFile::specials, or -1
-    std::vector<std::string> spawn;   // entity paths
-    std::vector<int32_t> spawnLevel;
+    std::vector<EncounterForce> forces;
 };
 
 // The save-game header, `SaveGameHeader::SaveGameHeaderProperties @004bfea0`.
@@ -360,6 +359,8 @@ public:
     EncounterRoll Step(double deltaMs);
     // Its encounter roll: `factor` as above, `travelMs` of travel.
     EncounterRoll RollEncounter(double factor, double travelMs);
+    // Who turns up of a force, and at what level.
+    EncounterForce RollForce(const ForceDef& f);
     bool encountersEnabled = true;
     // What the squad brings to travel.  The original works these out from its
     // members as they leave a mission (@006a31d0): a vehicle's speed, whether
@@ -372,7 +373,10 @@ public:
     bool pathfinder = false;         // Campaign+0x21
     bool explorer = false;           // Campaign+0x22
     int32_t avoidChance = 0;         // Campaign+0x1c
-    int32_t campaignLevel = 10;      // Campaign+0x18
+    // Campaign+0x18, which an encounter's levels go by: the player character's
+    // level, 10 before the first mission.  RECONSTRUCTION: the first member of
+    // the squad stands in for that character.
+    int32_t campaignLevel = 10;
     double encounterClock = 0;       // ms of travel since the last roll
     double travelled = 0;
     // The location whose radius contains (px, py), or -1.
