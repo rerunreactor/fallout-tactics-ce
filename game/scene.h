@@ -565,6 +565,7 @@ struct SceneOptions {
     double insideK = 3.0;
     // Where `World.gametime` starts: the campaign's clock, when there is one.
     int64_t clockMs = 0;
+    int64_t healedMs = 0;   // and when its hours last counted for health
     bool haveTime = false;
     int timeHour = 0, timeMinute = 0;
     bool lights = true;
@@ -1246,6 +1247,7 @@ public:
     int64_t NowMs() const { return m_nowMs; }
     int64_t Ticks() const { return m_ticks; }
     int64_t GameTimeMs() const { return m_gameTimeMs; }
+    int64_t HealedMs() const { return m_healedMs; }
     void AdvanceGameTime(int64_t ms) { m_gameTimeMs += ms; }   // for tests
     const WorldTime& TimeOfDay() const { return m_scene.time; }
     // How an item's Display Name reads to the player.  The string tables belong
@@ -1510,6 +1512,8 @@ private:
     };
     std::vector<RadiationZone> m_radiationZones;
     int64_t m_nextRadiationMs = 0;
+    int64_t m_healedMs = 0;   // World.last_update_time, World+0x44d
+    void PassHours();
     std::map<std::string, StatLimits> m_statLimits;
     const StatLimits* StatLimitsFor(const LiveEntity& e) const;
     int32_t RaceIndexOf(const std::string& race) const;

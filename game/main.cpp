@@ -1939,6 +1939,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
         opt.campaignStart = true;
     }
     opt.clockMs = g.camp.timeMs;
+    opt.healedMs = g.camp.healedMs;
     const std::string full = misPath.rfind("campaigns/", 0) == 0 || misPath.rfind('/', 0) == 0
                                  ? CampaignAssetPath(misPath)
                                  : misPath;
@@ -2039,6 +2040,7 @@ void CampaignLeaveMission() {
     }
     // The mission ran on the campaign's clock, which goes on from here.
     g.camp.timeMs = g.scenep->GameTimeMs();
+    g.camp.healedMs = g.scenep->HealedMs();
     if (g.camMissionCore >= 0 &&
         g.camMissionCore < static_cast<int32_t>(g.camp.cores.size())) {
         g.camp.cores[g.camMissionCore].state = MissionState::Visited;
@@ -2241,6 +2243,7 @@ void SaveMissionSnapshot() {
     // backpack -- goes in the roster, which the same file carries.
     HarvestSquadIntoRoster();
     g.camp.timeMs = g.scenep->GameTimeMs();
+    g.camp.healedMs = g.scenep->HealedMs();
     // `Campaign::SaveMissionToCampaign @006a0020` names the blob
     // `<missionBaseName>.sav` in the campaign scratch directory, and
     // `Campaign::MatchesMissionName @006a0a10` is what accepts it back.

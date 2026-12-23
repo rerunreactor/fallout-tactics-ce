@@ -308,6 +308,8 @@ public:
     // The campaign's clock, Campaign+0x48.  `CompletePlayerWorldConnect@00636de0`
     // starts each mission's `World.gametime` from it and puts it back after.
     int64_t timeMs = 0;
+    // When the hours last counted for the squad's health, Campaign+0x50.
+    int64_t healedMs = 0;
 
     std::vector<RosterMember> roster;
     std::vector<std::string> pool;        // recruit .ent paths available now

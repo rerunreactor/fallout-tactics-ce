@@ -196,7 +196,7 @@ The offsets are in the original's `Campaign` object.
 | 35 | i32 n, then n strings | | Queued movies: their locale keys. |
 | 36 | i32 n, then n strings | | Queued movies: their `.bik` files. |
 
-**Version 19 against 21.** Version 21 adds three fields at the very end: an i64 (`+0x50`) and the two movie lists (`+0xb1`, `+0xc1`, rows 35 and 36). We read the i64 as the last 8 bytes of row 34. `bos.cam` stops before all three.
+**Version 19 against 21.** Version 21 adds three fields at the very end: an i64 (`+0x50`, when the hours last counted towards healing, on the campaign's clock) and the two movie lists (`+0xb1`, `+0xc1`, rows 35 and 36). We read the i64 as the last 8 bytes of row 34. `bos.cam` stops before all three.
 
 This is inferred. No function we've read tests the version, but parsing `bos.cam` without those fields ends exactly at the end of the file.
 
@@ -259,10 +259,10 @@ Each `<campaign_tile>` 2 record is one square of the world map:
 
 | Part | Difference |
 |---|---|
-| Container | The same two entries, followed by a `<f2ce_roster>` 4 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. Version 2 adds each backpack item's Tag Name, version 3 the completed missions, and version 4 each member's radiation, poison and overdose points and the chems at work in them; older versions still load. |
+| Container | The same two entries, followed by a `<f2ce_roster>` 5 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. Version 2 adds each backpack item's Tag Name, version 3 the completed missions, version 4 each member's radiation, poison and overdose points and the chems at work in them, and version 5 the time of the last healing (`+0x50`, which we don't read back from `<campaign>` yet); older versions still load. |
 | `<saveh>` | The same fields. The pictures use our own fixed 3-3-2 colour palette. |
 | `<campaign>` 21 | The shipped field list, in the short form, with: <br>• rows 6 and 22 and the unknown fields (rows 23 and 27) written as 0, and row 25 as empty strings and zeros; <br>• the movie lists empty. |
-| `<sgd>` 5 | Only the clocks, the tick count, the real time and `+0x42b` are filled in. `+0x44d` repeats the game time, because we don't count hours yet. The other fields are 0. The string tables are empty. |
+| `<sgd>` 5 | Only the clocks, the tick count, the real time and `+0x42b` are filled in. The other fields are 0. The string tables are empty. |
 | `<SSG>` 1 | The second float is 0, and the last field repeats the tick count. |
 | Entities | The map's records, with updated positions (`frame`), hit points and action points. Worn items and loaded ammunition are added as new slots, which `Hand1`, `Hand2`, `Armour` and `Ammo` refer to; a seated gunner's `Hand1` is their own weapon, not the vehicle's gun. Who rides a vehicle is in each actor's `Vehicle` and the vehicle's `driver`, `gunner` and `seat0`–`seat6` references, the vehicle's side in its `Player Index`, and the rounds in its gun in the `Count` of its turret's `Ammo`, appended when the map gave it none. Names keep the narrow form the map used. Nothing else in a record changes: doors, switches, consoles, alarms, lights and containers keep the map's state, and containers and corpses keep the map's items. An item picked up off the ground is left out and its slot freed, and a dropped one is a new record. |
 | Missing records | No `<baseAI>` or `<combatFX>` records are written. |
