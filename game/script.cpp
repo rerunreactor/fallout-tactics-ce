@@ -706,6 +706,21 @@ int32_t MissionScript::Quantity(Scene& scene, const std::vector<int32_t>& set,
     return n;
 }
 
+// `FindStringMapIndexByKey @005013c0`.
+MissionScript::TimerState* MissionScript::FindTimer(const std::string& name) {
+    for (TimerState& t : m_timers) {
+        if (t.name == name) return &t;
+    }
+    return nullptr;
+}
+
+int64_t MissionScript::TimerReadingMs(const std::string& name, int64_t gameTimeMs) {
+    const TimerState* t = FindTimer(name);
+    if (t == nullptr) return 0;
+    if (t->stopped) return t->valueMs;
+    return t->descending ? t->valueMs - gameTimeMs : gameTimeMs - t->valueMs;
+}
+
 // ---------------------------------------------------------------------------
 // Conditions
 // ---------------------------------------------------------------------------
@@ -762,11 +777,9 @@ bool MissionScript::EvaluateCondition(Scene& scene, const ScriptObj& c) {
     }
 
     if (c.cls == "Timer") {
-        auto it = m_timers.find(c.Str("Timer"));
-        if (it == m_timers.end()) return false;
-        const float elapsed = m_realtime - it->second.startedAt;
-        const float v = it->second.descending ? (it->second.seconds - elapsed) : elapsed;
-        return c.Qual("is").Evaluate(static_cast<int32_t>(v));
+        // `ConditionTimer::virt8 @00690390`: the reading in whole seconds.
+        const int64_t ms = TimerReadingMs(c.Str("Timer"), scene.GameTimeMs());
+        return c.Qual("is").Evaluate(static_cast<int32_t>(ms / 1000));
     }
 
     if (c.cls == "Can See") {
@@ -1023,21 +1036,59 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
         return;
     }
     if (k == "Set Timer") {
-        TimerState t;
-        t.startedAt = m_realtime;
-        t.descending = a.Bool("Decending", true);
+        // `SetOrUpdateNamedTimerValue @00500e30`: a descending timer keeps the
+        // moment it runs out, an ascending one the moment it began.  Setting
+        // one starts it again and leaves whether it shows.
+        const std::string name = a.Str("to Timer");
+        if (name.empty()) return;
         // The delay rides in the record's one unnamed QualifiedNumber.
+        // `ActionSetTimer::GetRandomTimerDelay @005ec6c0` draws between its two
+        // numbers, which are equal in every shipped record.
+        int32_t seconds = 0;
         for (const ft::EshProp& p : a.esh.props) {
             if (p.payload.size() == 5 && p.name.empty()) {
-                t.seconds = static_cast<float>(QualifiedNumber::FromPayload(p.payload).a);
+                seconds = QualifiedNumber::FromPayload(p.payload).a;
             }
         }
-        m_timers[a.Str("to Timer")] = t;
-        Logf("timer '%s' set to %g s", a.Str("to Timer").c_str(), t.seconds);
+        TimerState* t = FindTimer(name);
+        if (t == nullptr) {
+            m_timers.emplace_back();
+            t = &m_timers.back();
+            t->name = name;
+        }
+        t->descending = a.Bool("Decending", true);
+        t->valueMs = scene.GameTimeMs() + (t->descending ? 1000 : -1000) * int64_t{seconds};
+        t->stopped = false;
+        Logf("timer '%s' set to %d s", name.c_str(), seconds);
         return;
     }
     if (k == "Stop Timer") {
-        m_timers.erase(a.Str("Timer"));
+        // `ActionStopTimer::Vtable15 @0067f5a0`.  Stopping a timer keeps its
+        // reading (`StopOrRegisterNamedTimer @005010a0`), and one that was
+        // never set stops at 0.  With "Stop" off it only clears the stopped
+        // flag (`@005012b0`).
+        const std::string name = a.Str("Timer");
+        if (name.empty()) return;
+        TimerState* t = FindTimer(name);
+        if (!a.Bool("Stop", true)) {
+            if (t != nullptr) t->stopped = false;
+            return;
+        }
+        const int64_t reading = TimerReadingMs(name, scene.GameTimeMs());
+        if (t == nullptr) {
+            m_timers.emplace_back();
+            t = &m_timers.back();
+            t->name = name;
+        }
+        t->valueMs = reading;
+        t->stopped = true;
+        Logf("timer '%s' stopped at %d s", name.c_str(), static_cast<int>(reading / 1000));
+        return;
+    }
+    if (k == "Show Timer") {
+        // `SetShowTimerVisibleFlag @005012d0`.  No window draws it yet.
+        TimerState* t = FindTimer(a.Str("Timer"));
+        if (t != nullptr) t->shown = a.Bool("Show", false);
         return;
     }
     if (k == "Change Player") {

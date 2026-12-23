@@ -459,16 +459,20 @@ private:
     std::vector<SkillEvent> m_pendingSkillEvents;
     const SkillEvent* m_skillEvent = nullptr;   // the one being evaluated
     std::map<std::pair<int32_t, int32_t>, int32_t> m_playerKills;
-    // `Set Timer` / `Stop Timer` / the `Timer` condition.  The delay is a
-    // QualifiedNumber the writer leaves unnamed;
-    // `ActionSetTimer::GetRandomTimerDelay @00679xxx` reads its two int16s and
-    // draws a value between them, which is the same codec.
+    // The world's timer table (World+0x332).  It runs on the game clock, so
+    // turn-based play holds every timer between turns.
     struct TimerState {
-        float startedAt = 0.0f;
-        float seconds = 0.0f;
-        bool descending = true;
+        std::string name;
+        int64_t valueMs = 0;      // when it ends or began; its reading once stopped
+        bool descending = false;
+        bool stopped = false;
+        bool shown = false;       // nothing draws it yet
     };
-    std::map<std::string, TimerState> m_timers;
+    std::vector<TimerState> m_timers;
+    TimerState* FindTimer(const std::string& name);
+    // `ConditionTimer::GetTimeValueForConditionTimerKey @00501330`: the time
+    // left or the time gone, and 0 for a timer nothing has set.
+    int64_t TimerReadingMs(const std::string& name, int64_t gameTimeMs);
     std::vector<std::string> m_log;
 
     std::string m_worldText, m_deathText, m_missionCompleteKey;

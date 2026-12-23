@@ -1154,6 +1154,7 @@ public:
     }
     int64_t NowMs() const { return m_nowMs; }
     int64_t Ticks() const { return m_ticks; }
+    int64_t GameTimeMs() const { return m_gameTimeMs; }
     const std::string& Info() const { return m_info; }
     // The world position the map's SpawnPoint stands on, and its player slot.
     bool SpawnPoint(int32_t out[3]) const {
