@@ -93,6 +93,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "char_screen.h"
 #include "scene.h"
 
 namespace game {
@@ -404,6 +405,7 @@ public:
     // The six squad tabs' roster, shared by the bar, the hit test and the
     // select1..6 / selectAll actions.
     static std::vector<int32_t> SquadList(const Scene* scene);
+    static std::vector<std::string> Wrap(const Font& f, const std::string& s, int32_t width);
 
     // One frame.  `fb` is the window's RGBA buffer.
     void Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H);
@@ -544,7 +546,6 @@ private:
     void DrawDebrief(Scene* scene, Canvas* c);
     void DrawObjectiveList(Scene* scene, Canvas* c, int32_t x, int32_t y, int32_t w);
     // Wraps `s` to `width` pixels with `f`.
-    std::vector<std::string> Wrap(const Font& f, const std::string& s, int32_t width) const;
 
     // The bar window's own origin, `WGameMain::WGameMain@00470990`.
     int32_t BarX() const { return (m_W - 800) / 2; }
@@ -569,6 +570,7 @@ private:
     int32_t m_W = 1024, m_H = 768;
     int32_t m_mouseX = -1, m_mouseY = -1;
     UiScreen m_screen = UiScreen::None;
+    CharScreen m_charScreen{this};
     DragState m_drag;
     std::string m_tooltip;
     std::vector<std::string> m_messages;

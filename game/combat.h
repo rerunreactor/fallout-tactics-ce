@@ -208,7 +208,13 @@ struct Attributes {
     // in that dump), stored as a property of the `Attributes` block itself.
     int32_t experience = 0;
     int32_t skillPoints = 0;
+    int32_t tagsAvailable = 0;
+    int32_t statsAvailable = 0;
     int32_t perksToTake = 0;
+    int32_t rank = 0;
+    int32_t reputation = 0;
+    int32_t age = 0;
+    int32_t sex = 0;    // 0 male, 1 female
     int32_t levSincePerk = 0;
 
     int32_t skills[kSkillCount] = {0};
@@ -249,6 +255,10 @@ struct Attributes {
     void AddDelta(const Attributes& d, float multiplier, int sign);
 };
 constexpr int kStatCount = 7;
+
+// Adds every number of `b` to `a`'s, `sign` times (1 or -1).  The tags and the
+// optional traits stay `a`'s own.
+void AddSheet(Attributes* a, const Attributes& b, int sign);
 
 // MILESTONE 25.  The experience ladder and the levelled-actor grant.
 //
@@ -307,6 +317,9 @@ int32_t KillExperience(int32_t reward, int level);
 // summed copy tiers against.
 void AutoAllocateLevelUpPoints(Attributes* a);
 int SpendSkillPointsOnSkill(Attributes* a, int skill, int points);
+// The skill points one step up from `value` costs
+// (`GetValueTierAndRemainder@0060f9f0`).
+int32_t SkillStepCost(int32_t value);
 
 // Reads an `Attributes` / `Requirements` / `Effect` block in either of the two
 // encodings the shipped data uses: the named form (child `<esh>` blocks named
@@ -316,6 +329,10 @@ int SpendSkillPointsOnSkill(Attributes* a, int skill, int points);
 // `additive` picks whether the values are absolute (an actor sheet) or deltas
 // (an armour's Effect block).
 bool ReadAttributes(const Esh& block, Attributes* out, bool additive);
+// The binary `<attribs>` form of a sheet, version 3, and its reader (which adds
+// to `out` when `additive`).  `levSincePerk` isn't part of it.
+std::vector<uint8_t> WriteAttribs(const Attributes& a);
+bool ReadAttribs(const std::vector<uint8_t>& bytes, Attributes* out, bool additive);
 
 // ---------------------------------------------------------------------------
 // Weapons.

@@ -482,8 +482,10 @@ void WriteRoster(Writer& w, const CampaignState& s) {
     // version 4 the chems at work in each member, version 5 the clock's last
     // healing (`<campaign>` has it too, past what this port reads back), version
     // 6 each member's injuries, version 7 what a running mission's script knows
-    // and `<world>` doesn't hold.
-    w.Token("<f2ce_roster>", 7);
+    // and `<world>` doesn't hold.  Version 8 has the same fields: from it on the
+    // mission's world says what everyone carries.  Version 9 adds each
+    // member's sheet.
+    w.Token("<f2ce_roster>", 9);
     w.I32(static_cast<int32_t>(s.roster.size()));
     for (const RosterMember& m : s.roster) {
         w.Str(m.entPath);
@@ -509,6 +511,12 @@ void WriteRoster(Writer& w, const CampaignState& s) {
             w.Str(it.spritePath);
             w.I32(it.count);
             w.Str(it.tagName);
+        }
+        w.U8(m.hasSheet ? 1 : 0);
+        if (m.hasSheet) {
+            const std::vector<uint8_t> sheet = WriteAttribs(m.sheet);    // its length comes first
+            w.Bytes(sheet.data(), sheet.size());
+            w.I32(m.sheet.levSincePerk);
         }
     }
     w.StrVec(s.pool);
@@ -590,6 +598,13 @@ bool ReadRoster(Reader& r, CampaignState* s) {
             if (v >= 2) it.tagName = r.TaggedString();
             m.inventory.push_back(it);
         }
+        if (v >= 9 && r.U8() != 0) {
+            const size_t len = static_cast<size_t>(std::max(0, r.I32()));
+            const uint8_t* sheet = r.Take(len);
+            if (sheet == nullptr) return false;
+            m.hasSheet = ReadAttribs(std::vector<uint8_t>(sheet, sheet + len), &m.sheet, false);
+            m.sheet.levSincePerk = r.I32();
+        }
         s->roster.push_back(m);
     }
     s->pool.clear();
@@ -645,6 +660,7 @@ bool ReadRoster(Reader& r, CampaignState* s) {
     // An older save starts counting from where its clock stands.
     s->healedMs = s->timeMs;
     if (v >= 5) s->healedMs = i64();
+    s->packsSaved = v >= 8;
     if (v >= 6) {
         for (RosterMember& m : s->roster) m.injuries = static_cast<uint32_t>(r.I32());
     }
@@ -895,6 +911,7 @@ bool CampaignState::LoadSave(const std::string& path, std::string* errorOut) {
         return false;
     }
     if (!gotRoster) {
+        packsSaved = true;
         // A save written by the shipped game has no `roster.f2ce`: the squad
         // lives inside the mission world, where this port now reads it from.
         // Nothing else in the file is this port's own, so the save still loads.

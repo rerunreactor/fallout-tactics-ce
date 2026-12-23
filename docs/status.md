@@ -65,6 +65,8 @@ It was checked against the code. In the source, every approximation is labelled 
 - Attributes, derived stats and skills are computed as the original computes them.
 - Unarmed attacks come from the race table.
 - The levels stored on map actors are applied, with their hit points and the deterministic part of the skill spending.
+- The character screen shows a member's whole sheet, in the original's layout, with a description of whatever is clicked. Numbers that equipment, chems or illness change are blue or red. Skill points are spent there: a point raises a skill by one, or two if it's tagged, and costs one point below 100% and two to six above it. Done keeps the changes and Cancel drops them.
+- Someone with a perk to take is asked for it when the character screen opens. The list holds the perks they meet the original's requirements for: level, stats, skills and race. Tag! then asks for a skill, and Mutate for the trait to gain and the one to lose. A perk that raises a number on the sheet does so at once, and like the skill points it only counts once Done closes the screen.
 - The perks on a character's sheet count. Seventeen that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket, Bluff Master, Flower Child, Psychotic, Rad Child, Cancerous Growth and Talon of Fear.
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
@@ -113,7 +115,7 @@ It was checked against the code. In the source, every approximation is labelled 
 
 - `fotgame` reads and writes the original's `.sav` container, header and campaign block.
 - Saves written by the original load in `fotgame`.
-- A mission save keeps how far the mission's script has got: the triggers left and the actions under way, variables, timers, objectives, kills, and how the sides regard each other. It also keeps what play has changed about doors, containers, switches and other objects. The script's parts are read and written in the original's layout, which hasn't been tried with a mission saved by the original.
+- A mission save keeps how far the mission's script has got: the triggers left and the actions under way, variables, timers, objectives, kills, and how the sides regard each other. It also keeps what play has changed about doors, containers, switches and other objects, and what everyone wears and carries, containers and bodies included. The items are in the entities' own records, as the original has them. The script's parts are read and written in the original's layout, which hasn't been tried with a mission saved by the original.
 - Mission worlds are written in the original's layout. A shipped save's mission world re-emits byte for byte.
 - Loading a save made during a mission, from the title menu or the in-mission menu, goes back into that mission.
 
@@ -234,7 +236,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 |---|---|---|
 | Chems on the road | The time spent travelling counts towards each chem's stages. Stages that end on the way take effect one after another once the next map starts. | How the original carries a chem at work from one map to the next isn't traced. |
 | How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
-| What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
+| What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map. The question isn't ported. |
 | Time on the road | The clock runs as the original's does at 60 frames per second, at any frame rate: the date moves on about 20 hours per second. | The original adds the same amount on every frame, however long the frame took (`UpdateCampaignDateTimeDisplay@006b58d0`). |
 | Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds that fit the weapon in hand. Nobody gets what they can't use. | There's no quartermaster window yet. |
 
@@ -262,10 +264,9 @@ Our writer differs from the original's in these ways:
 - **Mission script state** in saves made before `fotgame` kept it isn't there to restore, so the script restarts from the map's initial state.
 - **A few script results** the original's `<world>` has no place for are in the block with the roster: the mission's experience and reputation, whether it's complete, the debrief's lines and the death text.
 - **Ambient sounds** start afresh after a load, where the original saves how each was playing.
-- **What's in containers and on corpses** comes back as the map has it, so what was taken is there again. Everything else about an entity that play or the script changes is saved: where it stands, an actor's hit points, action points, hands and armour, its player and what it says when clicked, who rides in each vehicle and the rounds left in its gun, and whether a door or container is open or locked and a switch, console, alarm, trap, light or gun turret is on or broken.
 - **Things on the move** are saved as having arrived: a door that was opening is open.
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
-- **The backpack, the squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
+- **The squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
 - **World-state fields** in `<sgd>` are written as zeros, apart from the clocks and the tick count.
 - **The movie queue** is written empty.
 
@@ -285,12 +286,13 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Critical effects | Someone knocked over or out is on their feet right after the fall, but counts as down, so easier to hit, until a doctor helps. Weapon-damage criticals do nothing. Nor do drop-weapon ones, but that is the original's behaviour too: `Actor::ActorDisarm@005504c0` refuses any weapon that can be removed. |
-| Injuries | The interface doesn't list them, and nobody complains about theirs aloud. First aid doesn't leave bandages. |
+| Injuries | Nobody complains about theirs aloud, and first aid doesn't leave bandages. |
+| Warning boxes | The game screen doesn't show the boxes that name what ails the selected character (`BuildActiveStatusEffectStringList@00478ed0`). |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
-| Radiation and poison | Someone who glows doesn't give off light, the Geiger counter doesn't click, and the character screen doesn't show either condition. What a trip does to poison in the original isn't traced; here it waits. |
-| The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
-| The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
-| Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
+| Radiation and poison | Someone who glows doesn't give off light, and the Geiger counter doesn't click. What a trip does to poison in the original isn't traced; here it waits. |
+| The rest of chems | An overdose that doesn't kill doesn't knock anyone out, and fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`). |
+| The other perks | A perk that changes a number does so when it's taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they can be taken but do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
+| The rest of the character screen | The Kills tab is empty, and the Status tab shows only the rank and what ails the character. The original also lists reputation there. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |
 | Multi-level movement | Ctrl + click (force move to the same level) is accepted but ignored. |
 

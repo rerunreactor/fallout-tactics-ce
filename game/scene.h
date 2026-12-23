@@ -213,6 +213,9 @@ struct LiveEntity {
     // --- milestone 8: combat -------------------------------------------
     bool isCombatant = false;
     Attributes attr;
+    // The sheet `attr` was summed from: the `.ent`'s, with the levels gained
+    // since and what the player spent on it.  Equipment is only in `attr`.
+    Attributes base;
     WeaponDef weapon;          // in the selected hand (see `handSelected`)
     ArmourDef armour;          // the Armour slot
     bool armourApplied = false;    // its effect is in `attr` (the original's `beenapplied`)
@@ -364,6 +367,9 @@ struct LiveEntity {
         // pack has neither and is re-read from its own `.ent` on equip.
         WeaponDef weapon;
         ArmourDef armour;
+        // The world's record the item was read from, which a save copies its
+        // other properties from; -1 for an item made during play.
+        int32_t record = -1;
     };
     std::vector<InvItem> inventory;
 
@@ -593,6 +599,9 @@ struct SceneOptions {
     // original does: `World::Load` re-reads the map and then
     // `World::LoadWorldSections` overwrites the entities from the stream.
     const std::vector<uint8_t>* saveWorld = nullptr;
+    // Whether that save says what everyone carries.  Older ones of this port
+    // keep the map's packs, where an empty one means the `.ent`'s.
+    bool savedPacks = false;
 };
 
 struct RenderStats {
@@ -915,6 +924,11 @@ public:
     int32_t CarryCapacity(const LiveEntity& e) const {
         return e.attr.strength * 25;
     }
+    bool Overdosed(const LiveEntity& e) const {
+        return e.attr.endurance * 15 + 50 < e.overdosePoints;
+    }
+    // The most each stat can reach for their race.
+    void StatsAtMost(const LiveEntity& e, int32_t most[kStatCount]) const;
     bool IsEncumbered(const LiveEntity& e) const {
         return CarriedWeight(e) > static_cast<float>(CarryCapacity(e));
     }
@@ -972,6 +986,11 @@ public:
     // `Actor::IsWinded @00551b10`.
     static bool IsWinded(const LiveEntity& e) {
         return Hurt(e, kLocTorso) || Hurt(e, kLocGroin);
+    }
+    // `Actor::IsImmobilized @00551bb0`: fallen, or carrying a quarter too much.
+    bool IsImmobilized(const LiveEntity& e) const {
+        return e.knockedDown ||
+               CarriedWeight(e) > static_cast<float>(CarryCapacity(e)) * 1.25f;
     }
     // `Actor::CanRun @00543330`.
     bool CanRun(const LiveEntity& e) const {
@@ -1065,6 +1084,10 @@ public:
     // levels it reaches.  `swiftLearner` is false only for experience the
     // roster already earned.  Returns the levels gained.
     int GrantExperience(int32_t index, int32_t amount, bool swiftLearner = true);
+    // Gives an actor another base sheet, keeping what it wears and its current
+    // hit points: the character screen's Done, and a roster member's own sheet
+    // when a mission starts.
+    void SetBaseSheet(int32_t index, const Attributes& base);
     // A player slot's side: 0 scenery, 1 AI, 2 the human squad.
     int32_t PlayerSlotSide(int32_t playerIndex) const;
 
@@ -1148,9 +1171,6 @@ public:
     void ThinkRadiation();
     void Poison(LiveEntity& e, float amount, bool silent);
     void ThinkPoison(LiveEntity& e);
-    bool Overdosed(const LiveEntity& e) const {
-        return e.attr.endurance * 15 + 50 < e.overdosePoints;
-    }
     std::map<std::string, ConsumableDef> m_consumables;
     // A test hook, for the healing skills: set an actor's hit points.
     bool SetHitPoints(int32_t index, int32_t hp);
@@ -1297,6 +1317,7 @@ public:
     }
     // Indices of the entities --squad placed, in roster order.
     const std::vector<int32_t>& Squad() const { return m_squad; }
+    void SetSquad(std::vector<int32_t> squad) { m_squad = std::move(squad); }
     // The SpawnPoint's player slot -- the player-controlled side.
     int32_t SpawnPlayer() const { return m_spawnPlayer; }
     // Whether the last OrderMove reached the cell it was asked for, and how
@@ -1444,6 +1465,8 @@ private:
     // whether Hit the Deck halves the damage.
     void ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags,
                   float areaMult = 1.0f, bool blast = false);
+    void WornToPack(LiveEntity& e);
+    void StripBody(LiveEntity& e);
     void KillEntity(LiveEntity& e, const std::string& damageType, int32_t damage, int32_t hits);
     // A kill counts for the killer, for the two players' tally, and as
     // experience for a human player's squad.

@@ -101,8 +101,9 @@ struct EntityInstance {
 // data -- see NOTES.md.
 constexpr float kEntityWorldScale = 4.0f;
 
-// One row of the slot table: the two ids and the class index, or 0xffff for a
-// slot that holds nothing.  Kept in full so the table can be written back.
+// One row of the slot table: the next empty slot (0 when this one is taken or
+// the last), the sequence number a reference must match, and the class index,
+// or 0xffff for a slot that holds nothing.
 struct EntitySlot {
     uint16_t idA = 0, idB = 0, classIndex = 0xffff;
 };
@@ -118,13 +119,20 @@ struct EntityFile {
     std::vector<EntitySlot> slots;
     uint16_t slotCount = 0;       // includes the reserved slot 0
     uint16_t liveCount = 0;       // version >= 3 only
-    uint16_t worldEntityCount = 0;
+    uint16_t firstFree = 0;       // World+0x74f: the first empty slot, 0 for none
     std::vector<EntityInstance> entities;   // the occupied slots, in slot order
     size_t emptySlots = 0;
     std::string error;
 
     // Reads from the "<entity_file>" token onwards.
     bool Read(Reader& stream, std::string* errorOut);
+
+    // Takes the first empty slot, growing the table when there is none, as
+    // `World::AllocateEntityRecordSlot @004e50c0` does; 0 when it can't grow.
+    int32_t TakeSlot(uint16_t classIndex);
+    // Empties a slot, so references to what it held go stale
+    // (`ReleasePooledSlot @004e5270`).
+    void FreeSlot(int32_t slot);
 
     // `World::SaveEntityRecordsWithProgress @004e5860`: the token, the class
     // table, the three counts, then per slot the two ids, the class index and
