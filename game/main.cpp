@@ -1938,6 +1938,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
         opt.squad = g.camp.DeployedPaths();
         opt.campaignStart = true;
     }
+    opt.clockMs = g.camp.timeMs;
     const std::string full = misPath.rfind("campaigns/", 0) == 0 || misPath.rfind('/', 0) == 0
                                  ? CampaignAssetPath(misPath)
                                  : misPath;
@@ -2036,11 +2037,8 @@ void CampaignLeaveMission() {
                       sc.Reputation());
         debrief.dialogue.push_back(buf);
     }
-    // The mission's own elapsed time joins the campaign clock.  `World.gametime`
-    // (World+0x2fb) advances 70 ms per tick (NOTES.md 2) and `Campaign+0x48` is
-    // the campaign's int64 clock; nothing in the dumps carries one into the
-    // other, so this addition is this port's.
-    g.camp.timeMs += g.scenep->Ticks() * 70;
+    // The mission ran on the campaign's clock, which goes on from here.
+    g.camp.timeMs = g.scenep->GameTimeMs();
     if (g.camMissionCore >= 0 &&
         g.camMissionCore < static_cast<int32_t>(g.camp.cores.size())) {
         g.camp.cores[g.camMissionCore].state = MissionState::Visited;
@@ -2242,6 +2240,7 @@ void SaveMissionSnapshot() {
     // What the world save leaves out of the squad -- experience and the
     // backpack -- goes in the roster, which the same file carries.
     HarvestSquadIntoRoster();
+    g.camp.timeMs = g.scenep->GameTimeMs();
     // `Campaign::SaveMissionToCampaign @006a0020` names the blob
     // `<missionBaseName>.sav` in the campaign scratch directory, and
     // `Campaign::MatchesMissionName @006a0a10` is what accepts it back.
@@ -2798,6 +2797,11 @@ void RunCamScript() {
             std::printf("STATE mission=%s pos=%.1f,%.1f time=%lld rep=%d vars=%zu\n",
                         g.camp.currentMission.c_str(), g.camp.posX, g.camp.posY,
                         (long long)g.camp.timeMs, g.camp.reputation, g.camp.vars.size());
+            const int64_t clock =
+                g.scenep != nullptr && !g.camMission.empty() ? g.scenep->GameTimeMs()
+                                                             : g.camp.timeMs;
+            std::printf("STATE clock=%lld date=%s\n", (long long)clock,
+                        FormatGameDate(clock).c_str());
             for (size_t k = 0; k < g.camp.roster.size(); ++k) {
                 const RosterMember& m = g.camp.roster[k];
                 std::printf("STATE roster %zu %s hp=%d/%d xp=%d lvl=%d dead=%d squad=%d "

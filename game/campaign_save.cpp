@@ -197,16 +197,18 @@ std::vector<uint8_t> ResampleRgba(const uint8_t* src, int32_t sw, int32_t sh, in
 // which is what the `printDate` console command prints and what drives the
 // lighting; world time 0 is 06:29 on Jan 1 of 2197.  The separator is a full
 // stop and TWO spaces, measured off the file.
-std::string FormatSaveTimestamp(int64_t ms) {
+}  // namespace
+std::string FormatGameDate(int64_t ms) {
     static const char* const kMon[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    const ft::WorldTime t = ft::WorldTime::FromMillis(ms);
+    const ft::WorldTime t = ft::WorldTime::FromGameClock(ms);
     const int mi = (t.month >= 1 && t.month <= 12) ? t.month - 1 : 0;
     char out[64];
     std::snprintf(out, sizeof(out), "%s %lld %d.  %02d:%02d", kMon[mi],
                   static_cast<long long>(t.days), t.year, t.hour, t.minute);
     return out;
 }
+namespace {
 
 // A path this process opened, mapped back into the game's own namespace: the
 // assets root is a command-line argument here and is nowhere in a shipped save.
@@ -774,7 +776,7 @@ bool CampaignState::Save(const std::string& path, const std::string& label,
     h.name = stem.empty() ? label : stem;
     h.playerName = playerName;
     h.missionName = missionName;
-    h.timestamp = FormatSaveTimestamp(timeMs);
+    h.timestamp = FormatGameDate(timeMs);
     h.timeMs = timeMs;
     WriteSaveHeader(w, h, thumbW, thumbH, thumb.empty() ? nullptr : thumb.data(), portraits);
 

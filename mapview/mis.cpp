@@ -156,6 +156,15 @@ bool World::LoadFromMemory(const std::vector<uint8_t>& raw, const std::string& n
                 const uint8_t* q = blob.data() + 4 + i * ((raw & 0x80000000u) != 0 ? 2 : 1);
                 saveMapPath.push_back(static_cast<char>(*q));
             }
+            // The tag, its version, and the six 4-byte fields before the clock.
+            Reader sgd(blob.data(), blob.size());
+            sgd.Seek(4 + bytes);
+            std::string sgdTag;
+            int32_t sgdVersion = 0;
+            sgd.FormatToken(&sgdTag, &sgdVersion);
+            for (int i = 0; i < 6; ++i) sgd.U32();
+            const uint64_t lo = sgd.U32(), hi = sgd.U32();
+            if (!sgd.Failed()) saveGameTimeMs = static_cast<int64_t>(lo | (hi << 32));
         }
     }
 
@@ -461,6 +470,7 @@ bool Deflate(const std::vector<uint8_t>& in, std::vector<uint8_t>* out, std::str
 // of them is confirmed against the shipped save byte for byte (NOTES).
 std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, float gameTimeSec,
                                             int32_t tick, float realTimeSec,
+                                            int64_t gameTimeMs, bool firstDays,
                                             const std::vector<std::string>& stringTable,
                                             const std::vector<std::vector<std::string>>& groups) {
     std::vector<uint8_t> o;
@@ -473,15 +483,19 @@ std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, float ga
     PutU32(&o, 0);                  // +0x2f3
     PutU32(&o, 0);                  // +0x729
     PutF32(&o, realTimeSec);        // +0x2f7
-    PutU32(&o, 0);                  // +0x2fb  (one 8-byte write with the next)
-    PutU32(&o, 0);                  // +0x2ff
+    const uint64_t clock = static_cast<uint64_t>(gameTimeMs);
+    PutU32(&o, static_cast<uint32_t>(clock));        // +0x2fb  gametime, one
+    PutU32(&o, static_cast<uint32_t>(clock >> 32));  // +0x2ff  8-byte write
     PutU32(&o, 0);                  // +0x427
-    PutU8(&o, 1);                   // +0x42b
+    PutU8(&o, firstDays ? 1 : 0);   // +0x42b  under three days on the clock
     PutU16(&o, 0);                  // +0x43c
     PutF32(&o, 0.0f);               // +0x441
     PutF32(&o, 0.0f);               // +0x445
-    PutU32(&o, 0);                  // +0x44d  (one 8-byte write with the next)
-    PutU32(&o, 0);                  // +0x451
+    // +0x44d: when the hours were last counted against everyone's health
+    // (`World::PassTime@004fc840`).  Not ported, so it is written as now, or
+    // the original would count every hour since the campaign began.
+    PutU32(&o, static_cast<uint32_t>(clock));
+    PutU32(&o, static_cast<uint32_t>(clock >> 32));  // +0x451
     PutU32(&o, 0);                  // the generic-pair table, always empty here
     // +0x4c, +0x50, +0x54: one 12-byte write.  MILESTONE 25: the second of
     // these three was SILENTLY COMMENTED OUT for two milestones -- the line

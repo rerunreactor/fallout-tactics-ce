@@ -69,6 +69,10 @@ struct WorldTime {
     float SunsetHour() const;    // (24 + dayLen)/2
 
     static WorldTime FromMillis(int64_t ms);          // the World clock, ported
+    // The date and time at `World.gametime` (World+0x2fb), which the world runs
+    // through three times over: `ConvertMsecToDaysHMS@006ad6a0` with its last
+    // argument set.
+    static WorldTime FromGameClock(int64_t gameMs) { return FromMillis(gameMs * 3); }
     static WorldTime FromHourMinute(int h, int m);    // --time HH:MM
     std::string Describe() const;
 };

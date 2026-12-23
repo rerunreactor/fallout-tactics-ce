@@ -20,7 +20,7 @@ It was checked against the code. In the source, every approximation is labelled 
 
 - Isometric maps are drawn with the original's projection and its two-pass draw order: floors first, then objects and entities through the original's pairwise sort.
 - Sprite layers are tinted by the entity's colour records.
-- Time-of-day lighting and light entities work, with flicker, arcs and per-corner shading.
+- Time-of-day lighting and light entities work, with flicker, arcs and per-corner shading. The daylight follows the clock during a mission, fading from one light to the next as the original's does.
 - Animated tiles, roof fading and hidden "invisible" tiles work.
 
 ### Simulation
@@ -38,7 +38,7 @@ It was checked against the code. In the source, every approximation is labelled 
 
 - The to-hit sum uses the original's terms and constants.
 - Also ported:
-  - critical chance and critical effects, and the single-player rule that spares the squad: no critical lands on a target without a BaseAI while the world clock reads under three game days, which is all of a mission in practice;
+  - critical chance and critical effects, and the single-player rule that spares the squad: no critical lands on a target without a BaseAI until the campaign's clock reads three days;
   - weapon modes: a weapon starts in its strongest mode when it's equipped, which for an automatic one is the burst. Enemies choose again every two seconds, and drop to single shots with fewer than 10 spare rounds or when a burst would hit more friend than foe;
   - both hands: an attack comes from the selected one, and each hand's weapon keeps its own rounds, in saves too;
   - ammunition: a weapon is loaded from its owner's pack when it's equipped or reloaded, and its rounds go back there when it's put away. What enemies carry is all they have, and it's left on the body;
@@ -102,6 +102,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - character selection with the five pregenerated characters;
   - Pip-Boy briefings and debriefs;
   - loading and end screens.
+- One clock runs through the campaign: a mission starts at the time the last one or the trip there left off, except on the few maps that name an hour. The world runs through three hours for every hour played.
 - On the world map, the squad travels at the original's speed over the terrain-speed map, and random and special encounters come up at the original's odds. A special encounter becomes a place on the map. The forces of a random one stand on its map 30 to 50 m from the squad, with the original's numbers, levels, colours and leftover gear. The good ones are the squad's friends, and everyone else fights everyone.
 - The bunker works: recruits, and the quartermaster's issue.
 - The squad carries over between missions.
@@ -231,7 +232,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Chems on the road | The time spent travelling counts towards each chem's stages. Stages that end on the way take effect one after another once the next map starts. | How the original carries a chem at work from one map to the next isn't traced. |
 | How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
 | What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
-| Campaign clock | One game minute per world-map pixel travelled. | Nothing found reads the original's campaign clock. |
+| Time on the road | The clock runs as the original's does at 60 frames per second, at any frame rate: the date moves on about 20 hours per second. | The original adds the same amount on every frame, however long the frame took (`UpdateCampaignDateTimeDisplay@006b58d0`). |
 | Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds that fit the weapon in hand. Nobody gets what they can't use. | There's no quartermaster window yet. |
 
 ### Sound
@@ -240,7 +241,6 @@ These are reconstructions:
 
 - which sound file family an event plays;
 - the listener's height: the floor under the middle of the view, where the original uses the height of whatever the view was last put on;
-- the night window for ambient zones;
 - the choice of combat music.
 
 There's no pitch variation, and there are no music overlays or vehicle engine sounds.

@@ -60,6 +60,9 @@ struct World {
     bool isSaveForm = false;
     std::string saveMapPath;
     bool saveMapPathWide = false;
+    // `World.gametime` (`<sgd>` +0x2fb) as the save has it; 0 in saves this port
+    // wrote before it kept the clock there.
+    int64_t saveGameTimeMs = 0;
     // `World::Save` writes a `<saveh>` 2 block in front of the `<world>` token
     // when it is given a save-game header; for a
     // mission blob every field of it is empty except this one, which
@@ -112,6 +115,7 @@ struct World {
     // @004eb470` is the <sgd> writer; see NOTES.
     static std::vector<uint8_t> BuildSavePrefix(const std::string& mapPath, float gameTimeSec,
                                                 int32_t tick, float realTimeSec,
+                                                int64_t gameTimeMs, bool firstDays,
                                                 const std::vector<std::string>& stringTable,
                                                 const std::vector<std::vector<std::string>>& groups);
 

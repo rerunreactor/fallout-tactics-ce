@@ -934,11 +934,11 @@ EncounterRoll CampaignState::Step(double deltaMs) {
     posX = nx;
     posY = ny;
     travelled += stepLen;
-    // Campaign time.  `Campaign+0x48` is the int64 the save carries; nothing in
-    // the dumps reads it, so the mapping from travel to the clock is this
-    // port's: one in-game minute per world-map pixel, which puts a bunker-to-
-    // mission leg at a few hours and the whole map at a few days.
-    const int64_t stepMs = static_cast<int64_t>(stepLen * 60000.0);
+    // `WorldMapWindow::UpdateCampaignDateTimeDisplay@006b58d0` puts 400 seconds
+    // on the clock (Campaign+0x48) for every frame on the road, however long the
+    // frame took.  PORT ADDITION: by the time that passes instead, as if at 60
+    // frames per second.
+    const int64_t stepMs = static_cast<int64_t>(dt * 60.0 * 400000.0);
     timeMs += stepMs;
     // RECONSTRUCTION: chems go on working on the road. How the original carries
     // an attached `Consumable` from one map to the next isn't traced.

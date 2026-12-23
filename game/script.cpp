@@ -491,6 +491,10 @@ bool MissionScript::Load(const std::string& misPath, std::string* errorOut) {
             ComputeMask(tr);
             m_triggers.push_back(std::move(tr));
         }
+        // The hour the mission starts at follows, with no tag of its own.
+        const bool haveHour = r.U8() != 0;
+        const int32_t hour = r.I32();
+        if (haveHour && !r.Failed()) m_startingHour = std::max(0, std::min(23, hour));
     }
 
     char buf[256];

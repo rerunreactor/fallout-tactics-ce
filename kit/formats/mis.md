@@ -47,7 +47,7 @@ The inflated stream is a sequence of tagged sections. In a map they come in this
 | 10 | alignment matrix | 81 bytes, untagged. |
 | 11 | `<speechList>` 1 | `<speech_node>` 3 records. |
 | 12 | `<mnob>` 2 records | Minimap objective markers. |
-| 13 | `<TriggerManager>` 1 | `<Trigger>` 4 records. |
+| 13 | `<TriggerManager>` 1 | `<Trigger>` 4 records, then the starting hour. |
 | 14 | `<ambientSound>` 3 records | Ambient sound zones. |
 | 15 | music block | Untagged. |
 | 16 | more data | Not documented. |
@@ -338,6 +338,13 @@ The trigger is read by `Trigger::ReadTriggerFromStream@00679830` and written by 
 
 Actions come first.
 
+**The starting hour** comes right after the last trigger, with no tag:
+
+| Type | Field | Notes |
+|---|---|---|
+| u8 | has an hour | World `+0x62f`. 0 on most maps. Bunkers 4 and 5, three tutorial maps and some encounter maps set it. |
+| i32 | hour | World `+0x630`, 0 to 23. When the mission starts, the clock moves on to the next time it's this hour (`World::UpdateWorldTimeAndLighting@004f2c10`). |
+
 Each action or condition is a class name string, such as `Set Variable` or `Quantity - Team`, followed by an `<esh>` record of its properties. The game creates the class by name (`FindTriggerByName@00678a80`).
 
 Some property values have formats of their own:
@@ -371,7 +378,7 @@ Read by `LoadAmbientSoundSection@004dd0b0`. The field order was read from the da
 | f32, f32 | `_volumeVar`, `_pitchVar` | |
 | u8 | `_looping` | |
 | i32, i32 | `_minTime`, `_maxTime` | Seconds between plays. |
-| i32 | `_timeOfDay` | Only 0 and 4 occur. We read 4 as night. |
+| i32 | `_timeOfDay` | 0 is any time, 1 sunrise, 2 day, 3 sunset, 4 night (`UpdateWorldZonesTimeAndAmbientSound@004fd4e0`). Only 0 and 4 occur. |
 | i32, u8, i32, f32, i32 | running state | How it's fading, whether it's on, its volume, when it next plays and the time of day. 0 in every shipped record. |
 | u8 | `_notTimeOfDay` | |
 | string | `_zone` | Names a `<world_zone>`. |

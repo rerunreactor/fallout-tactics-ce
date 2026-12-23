@@ -305,8 +305,8 @@ public:
     std::vector<SavePortrait> portraits;   // up to six, in squad order
     std::string saveLabel;
 
-    // Campaign time.  `Campaign+0x48` is an int64 the save carries; the world
-    // clock the missions get is derived from it.
+    // The campaign's clock, Campaign+0x48.  `CompletePlayerWorldConnect@00636de0`
+    // starts each mission's `World.gametime` from it and puts it back after.
     int64_t timeMs = 0;
 
     std::vector<RosterMember> roster;
@@ -431,6 +431,9 @@ public:
     std::vector<std::string> log;
     void Logf(const char* fmt, ...);
 };
+
+// The date and time on the campaign's clock: "Jan 1 2197.  07:45".
+std::string FormatGameDate(int64_t gameMs);
 
 }  // namespace game
 
