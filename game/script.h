@@ -242,8 +242,9 @@ struct AmbientSound {
     // World.realtime) and +0x71 (the last file index).
     int64_t nextMs = 0;
     int32_t lastFile = -1;
-    bool started = false;
-    int32_t playVolume = 100;     // +0x51: this playing's share of `_volume`
+    bool enabled = false;         // +0x50: the view is where and when it's heard
+    int32_t fade = 0;             // +0x4c: 1 on its way up, 2 on its way out
+    int32_t fadeVolume = 0;       // +0x51: how far, of `_volume`
 };
 
 struct MinimapObj {

@@ -107,7 +107,7 @@ It was checked against the code. In the source, every approximation is labelled 
 ### Sound
 
 - Sound effects are positional. Each kind has the original's distances, volume and limits: one sound per source, three per channel. The fall-off, the pan and the final levels follow the Miles library's own arithmetic.
-- Also working: footsteps by floor material, ambient sound zones, music, speech, and MP3 on every platform.
+- Also working: footsteps by floor material, ambient sound zones that fade as the view comes and goes, music, speech, and MP3 on every platform.
 
 ### Builds
 
@@ -233,7 +233,7 @@ These are reconstructions:
 - the night window for ambient zones;
 - the choice of combat music.
 
-There are no fades, no pitch variation, no music overlays and no vehicle engine sounds.
+There's no pitch variation, and there are no music overlays or vehicle engine sounds.
 
 ### Lighting
 
