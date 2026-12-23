@@ -376,6 +376,8 @@ struct LiveEntity {
     int32_t radPoints = 0, poisonPoints = 0, overdosePoints = 0;
     int32_t radLevel = 0;     // 0 to 5, from `radPoints`; its penalties are in the sheet
     int64_t nextOverdoseMs = 0, nextPoisonMs = 0;
+    // `Actor+0xfb2`, by `BodyLocation`.
+    bool injured[kLocationCount] = {false};
 
     // --- MILESTONE 17: looting -------------------------------------------
     // `Container` (`Container::Container @005ab1e0`), whose `.ent` properties
@@ -647,7 +649,8 @@ public:
         int32_t meleeDodge = 0;       // target's unarmed/melee skill inside 3 units
         int32_t coverPenalty = 0;     // min(nBlockers * 5, 20)
         int32_t calledShot = 0;       // FUN_0062f890, 0 for an uncalled shot
-        int32_t targetDown = 0;       // +40 fallen, +20 crippled legs
+        int32_t targetDown = 0;       // +40 fallen, +20 crippled legs, +10 winded or concussed
+        int32_t attackerHurt = 0;     // the attacker's injuries
         int32_t bigTarget = 0;        // +15 when the bbox volume exceeds 81
         int32_t difficulty = 0;       // trunc((modifier - 1) * 40), by side
         int32_t total = 0;            // after the [0, 95] clamp
@@ -948,9 +951,32 @@ public:
     // tooltip lists them in.
     std::vector<int32_t> VehicleOccupants(int32_t vehicle) const;
     // `Actor::GetAdjustedPilotSkill @00570a10`: the Pilot skill, less ten
-    // times the square of the actor's injuries, or 0 when unconscious or dead.
-    // The port has no injuries, so it is the skill.
+    // times the square of the actor's injuries (each arm, each leg, and being
+    // winded), or 0 when unconscious or dead.
     int32_t PilotSkill(const LiveEntity& a) const;
+
+    // --- injuries ---------------------------------------------------------
+    // `Actor::InjureLocation @0054fa30`: false when the location is injured
+    // already or can't be.
+    bool InjureLocation(int32_t index, int32_t location);
+    // `Actor::ApplyInjuryPenaltyAndSetHealLocation @0057b2b0`, which heals one.
+    bool HealLocation(int32_t index, int32_t location);
+    // An injury as the rules see it.  Someone with the Rabid trait doesn't feel
+    // theirs, though the stats they cost are gone all the same.
+    static bool Hurt(const LiveEntity& e, int32_t location) {
+        return e.injured[location] && !e.attr.otrait[kOtRabid];
+    }
+    static bool LegHurt(const LiveEntity& e) {
+        return Hurt(e, kLocLeftLeg) || Hurt(e, kLocRightLeg);
+    }
+    // `Actor::IsWinded @00551b10`.
+    static bool IsWinded(const LiveEntity& e) {
+        return Hurt(e, kLocTorso) || Hurt(e, kLocGroin);
+    }
+    // `Actor::CanRun @00543330`.
+    bool CanRun(const LiveEntity& e) const {
+        return !LegHurt(e) && !IsWinded(e) && !IsEncumbered(e);
+    }
     // Something that can be shot at: a live actor on the map, or a vehicle
     // with hit points left (`Vehicle::IsLegalTarget @00588c30`).
     bool IsLegalTarget(const LiveEntity& t) const;
@@ -1451,6 +1477,8 @@ private:
     // ChooseWeaponModeAvoidingFriendlyFire @00520ac0, the mode half of it.
     bool CanUse(const LiveEntity& e, const WeaponDef& w, bool prone) const;
     bool HandUsable(const LiveEntity& e, int32_t hand) const;
+    // Why an injury keeps `hand` from attacking, or null.
+    static const char* LimbRefusal(const LiveEntity& e, int32_t hand);
     void AiChooseHand(int32_t entity);
     void AiFindWeapon(BaseAiState& s);
     void AiChooseWeaponMode(BaseAiState& s);
@@ -1514,6 +1542,9 @@ private:
     int64_t m_nextRadiationMs = 0;
     int64_t m_healedMs = 0;   // World.last_update_time, World+0x44d
     void PassHours();
+    void HealInjuries(LiveEntity& e, float hours);
+    bool Injure(LiveEntity& e, int32_t location);
+    void InjuryPenalty(LiveEntity& e, int32_t location, int sign);
     std::map<std::string, StatLimits> m_statLimits;
     const StatLimits* StatLimitsFor(const LiveEntity& e) const;
     int32_t RaceIndexOf(const std::string& race) const;

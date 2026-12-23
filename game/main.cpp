@@ -968,6 +968,14 @@ void RunOrders() {
             g.scenep->AdvanceGameTime(std::atoll(arg.c_str()) * 1000);
             std::printf("frame %lld: game clock at %lld s\n", (long long)g.frameNo,
                         (long long)(g.scenep->GameTimeMs() / 1000));
+        } else if (what == "injure") {
+            // "<e>,<location>", by the name the original's table has for it.
+            const size_t c = arg.find(',');
+            const std::string where = c == std::string::npos ? "" : arg.substr(c + 1);
+            const int32_t who = static_cast<int32_t>(std::atoll(arg.c_str()));
+            const bool ok = g.scenep->InjureLocation(who, game::BodyLocationFromName(where));
+            std::printf("frame %lld: injure %d '%s': %s\n", (long long)g.frameNo, who,
+                        where.c_str(), ok ? "done" : "refused");
         } else if (what == "sheet") {
             const int32_t who = static_cast<int32_t>(std::atoll(arg.c_str()));
             if (who < 0 || static_cast<size_t>(who) >= g.scenep->Entities().size()) {
@@ -976,15 +984,22 @@ void RunOrders() {
             }
             const LiveEntity& e = g.scenep->Entities()[static_cast<size_t>(who)];
             const Attributes& t = e.attr;
+            std::string hurt;
+            for (int32_t loc = game::kLocTorso; loc < game::kLocationCount; ++loc) {
+                if (!e.injured[loc]) continue;
+                hurt += (hurt.empty() ? " " : ", ") + std::string(game::BodyLocationName(loc));
+            }
+            if (hurt.empty()) hurt = " nowhere";
             std::printf("frame %lld: sheet %d: stats %d %d %d %d %d %d %d hp %d/%d ap %d ac %d "
                         "carry %d resist %d radiation %d guns %d firstaid %d | radiation %d/%d "
-                        "poison %d overdose %d chems %zu at %d,%d,%d\n",
+                        "poison %d overdose %d chems %zu pilot %d injured%s at %d,%d,%d\n",
                         (long long)g.frameNo, who, t.strength, t.perception, t.endurance,
                         t.charisma, t.intelligence, t.agility, t.luck, e.hp, e.maxHp, e.maxAp,
                         t.armorClass, t.maxCarryWeight, t.resist[0], t.radResist,
                         t.skills[game::kSkillSmallGuns], t.skills[game::kSkillFirstAid],
                         e.radPoints, e.radLevel, e.poisonPoints, e.overdosePoints,
-                        e.chems.size(), e.world[0], e.world[1], e.world[2]);
+                        e.chems.size(), g.scenep->PilotSkill(e), hurt.c_str(), e.world[0],
+                        e.world[1], e.world[2]);
         } else if (what == "loot-take") {
             // One row of the open loot window's left list into the actor's own.
             const int32_t idx = static_cast<int32_t>(std::atoll(arg.c_str()));
@@ -1045,13 +1060,14 @@ void RunOrders() {
             const bool ok = g.scenep->OrderAttack(i, target, &why);
             std::printf("frame %lld: attack %d -> %d (%s): chance %d%% "
                         "[skill %d acc %d rangeClass %d rangePen %d close %d ac %d dodge %d "
-                        "cover %d down %d big %d dist %.2f]%s%s\n",
+                        "cover %d down %d big %d hurt %d dist %.2f]%s%s\n",
                         (long long)g.frameNo, i, target,
                         (target >= 0 && target < (int32_t)g.scenep->Entities().size())
                             ? g.scenep->Entities()[target].label.c_str() : "?",
                         terms.total, terms.skill, terms.accuracyBonus, terms.rangeClass,
                         terms.rangePenalty, terms.closeBonus, terms.armourClass, terms.meleeDodge,
-                        terms.coverPenalty, terms.targetDown, terms.bigTarget, terms.distance,
+                        terms.coverPenalty, terms.targetDown, terms.bigTarget,
+                        terms.attackerHurt, terms.distance,
                         ok ? "" : "  REFUSED: ", ok ? "" : why.c_str());
         } else if (what == "place") {
             int64_t w[3] = {0, 0, 0};
@@ -1284,6 +1300,9 @@ void BringChems(const RosterMember& m, int32_t entity) {
     e.poisonPoints = m.poisonPoints;
     e.overdosePoints = m.overdosePoints;
     g.scenep->RestoreChems(entity, m.chems);
+    for (int32_t loc = game::kLocTorso; loc < game::kLocationCount; ++loc) {
+        if ((m.injuries >> loc & 1u) != 0) g.scenep->InjureLocation(entity, loc);
+    }
 }
 
 // Copy the roster's carried state onto the entities the map just spawned.
@@ -1376,6 +1395,10 @@ void HarvestSquadIntoRoster() {
         m.radPoints = e.radPoints;
         m.poisonPoints = e.poisonPoints;
         m.overdosePoints = e.overdosePoints;
+        m.injuries = 0;
+        for (int32_t loc = game::kLocTorso; loc < game::kLocationCount; ++loc) {
+            if (e.injured[loc]) m.injuries |= 1u << loc;
+        }
         m.chems = e.chems;
         for (ChemEffect& c : m.chems) c.nextMs -= g.scenep->GameTimeMs();
         m.inventory.clear();
@@ -3619,6 +3642,7 @@ void Usage() {
                  "  --use-item N:e,i                       e eats, drinks or takes pack item i\n"
                  "  --game-time N:s                        move the game clock on by s seconds\n"
                  "  --sheet N:e                            print e's stats and condition\n"
+                 "  --injure N:e,location                  injure e: \"Left Arm\", \"Eyes\" ...\n"
                  "  --loot-all N:1  --loot-close N:1       TAKE ALL / close the loot window\n"
                  "  --loot-dump                            containers, corpses, ground items\n"
                  "  --entity-dump [substr]                 the raw <entity_file> slot table\n"
@@ -3901,7 +3925,8 @@ static int RunGame(int argc, char** argv) {
                    a == "--endturn" || a == "--seed-at" || a == "--place" ||
                    a == "--hittest" || a == "--use" || a == "--loot-take" ||
                    a == "--loot-put" || a == "--loot-all" || a == "--loot-close" ||
-                   a == "--use-item" || a == "--game-time" || a == "--sheet") {
+                   a == "--use-item" || a == "--game-time" || a == "--sheet" ||
+                   a == "--injure") {
             const std::string v = next(a.c_str());
             const size_t c = v.find(':');
             if (c == std::string::npos) {

@@ -480,11 +480,31 @@ struct AmmoVariant {
 };
 AmmoVariant AmmoVariantByName(const std::string& name);
 
-// `FUN_0062f890 @ 0062f890` -- `table[GetBodyPartIndexByName(name) * 3]` at
-// 0x008a8da4.  The called-shot to-hit penalty; an uncalled shot passes the
-// empty string, which resolves to index 0 and a penalty of 0.
+// `FUN_0062f890 @ 0062f890` -- the second field of the row that
+// `GetBodyPartIndexByName(name)` finds in the table at 0x008a8da0.  The
+// called-shot to-hit penalty; an uncalled shot passes the empty string, which
+// resolves to index 0 and a penalty of 0.
 int32_t CalledShotToHitPenalty(const std::string& bodyPart);
 int32_t CalledShotCritBonus(const std::string& bodyPart);
+
+// Where a shot is aimed and where an injury is: the rows of the table at
+// 0x008a8da0, and the index into an actor's injuries (Actor+0xfb2).
+enum BodyLocation {
+    kLocNone = 0,         // not aimed
+    kLocTorso,
+    kLocHead,
+    kLocEyes,
+    kLocRightArm,
+    kLocLeftArm,
+    kLocGroin,
+    kLocLeftLeg,
+    kLocRightLeg,
+    kLocationCount
+};
+// `GetBodyPartNameByIndex`: "Torso", "Right Arm" and so on.
+const char* BodyLocationName(int32_t location);
+// `GetBodyPartIndexByName @ 0062f760`: kLocNone for a name it doesn't know.
+int32_t BodyLocationFromName(const std::string& name);
 
 // ---------------------------------------------------------------------------
 // Constants, all read out of the executable's .rdata.
@@ -584,6 +604,7 @@ enum CritFlag {
     kCritBypassArmour = 0x01,
     kCritDoubleDamage = 0x02,
     kCritKnockOver = 0x04,
+    kCritInjure = 0x08,
     kCritDropWeapon = 0x30,
     kCritKnockout = 0x40,
     kCritWeaponDamage = 0x80,

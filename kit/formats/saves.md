@@ -259,7 +259,7 @@ Each `<campaign_tile>` 2 record is one square of the world map:
 
 | Part | Difference |
 |---|---|
-| Container | The same two entries, followed by a `<f2ce_roster>` 5 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. Version 2 adds each backpack item's Tag Name, version 3 the completed missions, version 4 each member's radiation, poison and overdose points and the chems at work in them, and version 5 the time of the last healing (`+0x50`, which we don't read back from `<campaign>` yet); older versions still load. |
+| Container | The same two entries, followed by a `<f2ce_roster>` 6 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. Version 2 adds each backpack item's Tag Name, version 3 the completed missions, version 4 each member's radiation, poison and overdose points and the chems at work in them, version 5 the time of the last healing (`+0x50`, which we don't read back from `<campaign>` yet), and version 6 each member's injuries; older versions still load. |
 | `<saveh>` | The same fields. The pictures use our own fixed 3-3-2 colour palette. |
 | `<campaign>` 21 | The shipped field list, in the short form, with: <br>• rows 6 and 22 and the unknown fields (rows 23 and 27) written as 0, and row 25 as empty strings and zeros; <br>• the movie lists empty. |
 | `<sgd>` 5 | Only the clocks, the tick count, the real time and `+0x42b` are filled in. The other fields are 0. The string tables are empty. |

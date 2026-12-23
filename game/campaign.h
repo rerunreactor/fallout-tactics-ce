@@ -238,6 +238,7 @@ struct RosterMember {
     // Chems still at work, with `nextMs` the time each stage has left.
     std::vector<ChemEffect> chems;
     int32_t radPoints = 0, poisonPoints = 0, overdosePoints = 0;
+    uint32_t injuries = 0;        // a bit for each `BodyLocation`
 };
 
 struct EncounterRoll {

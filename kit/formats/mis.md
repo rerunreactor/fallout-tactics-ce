@@ -194,6 +194,8 @@ The three worn slots each have a twin, `Hand1_`, `Hand2_` and `Armour_`, and a b
 
 A hand can refer to something that isn't a weapon, such as a drink. Anything that can't be picked up is destroyed ("invalid slot item").
 
+and an `Injured <location>` boolean for each injury, where the location is `Torso`, `Head`, `Eyes`, `Right Arm`, `Left Arm`, `Groin`, `Left Leg` or `Right Leg` (`Actor::ClassType::Serialize@00570cb0`).
+
 ### Spawn points
 
 When the map loads, the game removes the actors standing in for the player's squad and puts the squad at a `SpawnPoint` (`World::ValidateSpawnPointsAndAssignTeamColors@004f53d0`, `World::FindRandomEntityByPlayerAndType@004f7350`).

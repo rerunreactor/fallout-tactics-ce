@@ -376,6 +376,18 @@ void Esh::PutInt(const std::string& name, int32_t v) {
     SetInt(name, v);
 }
 
+void Esh::PutBool(const std::string& name, bool v) {
+    EshProp* p = FindMut(name);
+    if (p == nullptr) {
+        EshProp np;
+        np.name = name;
+        props.push_back(std::move(np));
+        p = &props.back();
+    }
+    p->type = kEshBool;
+    p->payload.assign(1, v ? 1 : 0);
+}
+
 void Esh::PutFrame(const std::string& name, const float v[12]) {
     if (SetFrame(name, v)) return;
     EshProp p;
