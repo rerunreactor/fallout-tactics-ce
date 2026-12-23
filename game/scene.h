@@ -927,6 +927,8 @@ public:
     bool Overdosed(const LiveEntity& e) const {
         return e.attr.endurance * 15 + 50 < e.overdosePoints;
     }
+    // The most each stat can reach for their race.
+    void StatsAtMost(const LiveEntity& e, int32_t most[kStatCount]) const;
     bool IsEncumbered(const LiveEntity& e) const {
         return CarriedWeight(e) > static_cast<float>(CarryCapacity(e));
     }

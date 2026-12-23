@@ -52,8 +52,13 @@ private:
         kTab0 = 10,       // and the two after it
         kSquad0 = 20,     // and the five after it
         kMember0 = 30,    // and the three after it: the member's own description
+        kPickDone = 40, kPickCancel, kPickUp, kPickDown,
         kRow0 = 100,      // a row of the tab's list
+        kChoice0 = 1000,  // a row of the picking window
     };
+    // What the window over the sheet asks for: a perk, then for Tag! a skill and
+    // for Mutate a trait and the one it replaces.
+    enum class Pick { None, Perk, Tag, Trait, Lose };
     struct Spot {
         int32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         int32_t id = kNone;
@@ -71,8 +76,18 @@ private:
     void DrawStatus(Scene* scene, Canvas* c, const LiveEntity& e);
     void DrawSkills(Canvas* c);
     void DrawTabs(Canvas* c, const LiveEntity& e);
-    void DrawDescription(Canvas* c, const LiveEntity& e);
+    // `WPipDesc` at (x, y), about `key` or, when that's empty, the member.
+    void DrawDescription(Canvas* c, const LiveEntity& e, int32_t x, int32_t y,
+                         const std::string& key);
+    void DrawPick(Canvas* c, const LiveEntity& e);
     void DrawButtons(Canvas* c);
+    void SmallButton(Canvas* c, int32_t x, int32_t y, int32_t id, const char* key);
+
+    // Asks for a perk when the member has one to take and can take any.
+    void OfferPerk();
+    void StartPick(Pick what);
+    void PickDone();
+    static const char* ChoiceName(Pick what, int32_t choice);
 
     std::vector<Row> TabRows(const LiveEntity& e) const;
 
@@ -104,6 +119,11 @@ private:
     bool m_readOnly = false;
     SheetEdit m_edit;
     int32_t m_skill = 0;      // the row the slider is on
+    Pick m_pick = Pick::None;
+    std::vector<int32_t> m_choices;    // in the order of their names
+    int32_t m_choice = -1, m_choiceTop = 0;    // the row picked and the first shown
+    int32_t m_perk = -1, m_gained = -1;        // what's been picked so far
+    int32_t m_most[7] = {0};                   // what the member's race can reach
     std::string m_key;        // whose description shows; empty for the member's own
     int32_t m_tab = 0;
     int32_t m_row = -1, m_rowTop = 0;    // the list's selected and first rows

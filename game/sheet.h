@@ -11,6 +11,13 @@ namespace game {
 // The most a skill can reach (`ApplyAttributeFieldChange@0060a490`).
 constexpr int32_t kMaxSkill = 300;
 
+// Whether someone with the summed sheet `a` can take a perk now
+// (`CheckEntityMeetsStatRequirementsForTrait@0060ec70`).  `most` is what each
+// stat can reach for their race.
+bool CanTakePerk(const Attributes& a, int perk, const int32_t most[kStatCount]);
+// Whether Mutate can give them this optional trait (`WPickTrait@0045a250`).
+bool CanTakeTrait(const Attributes& a, int trait);
+
 // The working copy of a member's sheet while the screen is open.  Nothing here
 // touches the member: Done copies `Base()` back, Cancel forgets it.
 //
@@ -25,6 +32,8 @@ public:
     SheetEdit(const Attributes& base, const Attributes& live);
 
     const Attributes& Base() const { return m_base; }
+    // The sheet when the screen opened.  Its skills are the least the minus
+    // button goes back to, so they follow a perk that raises some.
     const Attributes& Opened() const { return m_opened; }
     const Attributes& Bare() const { return m_bare; }
     const Attributes& Shown() const { return m_shown; }
@@ -36,6 +45,13 @@ public:
     // Each returns false, changing nothing, when the step isn't allowed.
     bool RaiseSkill(int skill);
     bool LowerSkill(int skill);
+
+    // Takes a perk: its rank goes up, there's one fewer to take, and what it
+    // changes changes (`Perks::ApplyPerkEffectByIndex@0060e370`).  Tag! also
+    // needs the skill to tag, and Mutate the trait to gain and the one to lose
+    // (-1 for someone who has none).  Whether it may be taken is `CanTakePerk`'s
+    // to say.
+    void TakePerk(int perk, int choice = -1, int lost = -1);
 
 private:
     void Sum();

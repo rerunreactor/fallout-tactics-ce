@@ -8150,6 +8150,11 @@ const ConsumableDef* Scene::Consumable(const std::string& entPath) {
     return &(m_consumables[entPath] = d);
 }
 
+void Scene::StatsAtMost(const LiveEntity& e, int32_t most[kStatCount]) const {
+    const StatLimits* limits = StatLimitsFor(e);
+    for (int i = 0; i < kStatCount; ++i) most[i] = limits != nullptr ? limits->hi[i] : 10;
+}
+
 const Scene::StatLimits* Scene::StatLimitsFor(const LiveEntity& e) const {
     const Attributes& a = e.attr;
     const char* name = a.otrait[kOtHuman]           ? "Human"

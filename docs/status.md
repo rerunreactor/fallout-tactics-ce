@@ -66,6 +66,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - Unarmed attacks come from the race table.
 - The levels stored on map actors are applied, with their hit points and the deterministic part of the skill spending.
 - The character screen shows a member's whole sheet, in the original's layout, with a description of whatever is clicked. Numbers that equipment, chems or illness change are blue or red. Skill points are spent there: a point raises a skill by one, or two if it's tagged, and costs one point below 100% and two to six above it. Done keeps the changes and Cancel drops them.
+- Someone with a perk to take is asked for it when the character screen opens. The list holds the perks they meet the original's requirements for: level, stats, skills and race. Tag! then asks for a skill, and Mutate for the trait to gain and the one to lose. A perk that raises a number on the sheet does so at once, and like the skill points it only counts once Done closes the screen.
 - The perks on a character's sheet count. Seventeen that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket, Bluff Master, Flower Child, Psychotic, Rad Child, Cancerous Growth and Talon of Fear.
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
@@ -235,7 +236,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 |---|---|---|
 | Chems on the road | The time spent travelling counts towards each chem's stages. Stages that end on the way take effect one after another once the next map starts. | How the original carries a chem at work from one map to the next isn't traced. |
 | How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
-| What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
+| What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map. The question isn't ported. |
 | Time on the road | The clock runs as the original's does at 60 frames per second, at any frame rate: the date moves on about 20 hours per second. | The original adds the same amount on every frame, however long the frame took (`UpdateCampaignDateTimeDisplay@006b58d0`). |
 | Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds that fit the weapon in hand. Nobody gets what they can't use. | There's no quartermaster window yet. |
 
@@ -290,8 +291,8 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
 | Radiation and poison | Someone who glows doesn't give off light, and the Geiger counter doesn't click. What a trip does to poison in the original isn't traced; here it waits. |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, and fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`). |
-| The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
-| Picking perks | Squad members level up with the original's ladder and gains, but there's no way to pick a perk yet, so they accumulate. The character screen's Kills tab is empty, and its Status tab shows only the rank. |
+| The other perks | A perk that changes a number does so when it's taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they can be taken but do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
+| The rest of the character screen | The Kills tab is empty, and the Status tab shows only the rank and what ails the character. The original also lists reputation there. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |
 | Multi-level movement | Ctrl + click (force move to the same level) is accepted but ignored. |
 

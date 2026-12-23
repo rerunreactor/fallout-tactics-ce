@@ -36,6 +36,11 @@ constexpr int32_t kListX0 = 14, kListY0 = 360, kListX1 = 288, kListY1 = 461, kLi
 constexpr int32_t kListRows = (kListY1 - kListY0) / kListPitch;
 // The description panel, `WPipDesc@004ba380`, and its text.
 constexpr int32_t kPipX = 305, kPipY = 261, kPipW = 288;
+// `WPickList@004b5fd0`: a list, a description and two buttons on
+// `gui/back/Perks.zar`, 613 x 227.  RECONSTRUCTION: centred over this screen.
+constexpr int32_t kPickX = (CharScreen::kWidth - 613) / 2, kPickY = (CharScreen::kHeight - 227) / 2;
+constexpr int32_t kPickListX0 = 36, kPickListY0 = 47, kPickListX1 = 288, kPickRows = 11;
+constexpr int32_t kPickPipX = 310, kPickPipY = 20;
 constexpr int32_t kPipTextY0 = 47, kPipTextY1 = 172;
 // `WScrollBar@007109a0`: as wide as its arrows.
 constexpr int32_t kScrollW = 11, kScrollArrow = 9;
@@ -119,6 +124,110 @@ void CharScreen::Follow(Scene* scene) {
     m_rowTop = 0;
     m_down = kNone;
     Show(SkillName(0));
+    scene->StatsAtMost(e, m_most);
+    OfferPerk();
+}
+
+// ---------------------------------------------------------------------------
+// Picking a perk: `WCharacter::ApplyMutateTraitAtLevelUp@0045aa90`, which asks as
+// the screen opens, and again until none is due, none can be had or the player
+// cancels.  Like the points, a perk only counts once Done closes the screen.
+// ---------------------------------------------------------------------------
+const char* CharScreen::ChoiceName(Pick what, int32_t choice) {
+    return what == Pick::Perk ? PerkName(choice)
+         : what == Pick::Tag  ? SkillName(choice)
+                              : OTraitName(choice);
+}
+
+void CharScreen::OfferPerk() {
+    m_pick = Pick::None;
+    if (!m_readOnly && m_edit.Base().perksToTake > 0) StartPick(Pick::Perk);
+}
+
+void CharScreen::StartPick(Pick what) {
+    // What they are by themselves: gear, chems and injuries make no difference.
+    const Attributes& a = m_edit.Bare();
+    m_choices.clear();
+    int32_t count = kOtHuman;    // the traits before the races
+    if (what == Pick::Perk) count = kPerkCount;
+    if (what == Pick::Tag) count = kSkillCount;
+    for (int32_t i = 0; i < count; ++i) {
+        const bool can = what == Pick::Perk    ? CanTakePerk(a, i, m_most)
+                         : what == Pick::Tag   ? !a.tagged[i]
+                         : what == Pick::Trait ? CanTakeTrait(a, i)
+                                               : a.otrait[i];
+        if (can) m_choices.push_back(i);
+    }
+    const Locale& loc = m_ui->Strings();
+    auto name = [&](int32_t i) { return loc.Get(std::string("name_") + ChoiceName(what, i)); };
+    std::sort(m_choices.begin(), m_choices.end(),
+              [&](int32_t p, int32_t q) { return name(p) < name(q); });
+    m_pick = m_choices.empty() ? Pick::None : what;
+    m_choice = -1;
+    m_choiceTop = 0;
+    m_textTop = 0;
+}
+
+void CharScreen::PickDone() {
+    if (m_choice < 0) return;    // RECONSTRUCTION: Done waits for a choice
+    const int32_t picked = m_choices[static_cast<size_t>(m_choice)];
+    int32_t choice = -1, lost = -1;
+    if (m_pick == Pick::Perk) {
+        m_perk = picked;
+        if (picked == kPerkTag || picked == kPerkMutate) {
+            StartPick(picked == kPerkTag ? Pick::Tag : Pick::Trait);
+            if (m_pick != Pick::None) return;
+        }
+    } else if (m_pick == Pick::Trait) {
+        choice = m_gained = picked;
+        StartPick(Pick::Lose);
+        if (m_pick != Pick::None) return;    // nobody without traits has one to lose
+    } else if (m_pick == Pick::Lose) {
+        choice = m_gained;
+        lost = picked;
+    } else {
+        choice = picked;
+    }
+    m_edit.TakePerk(m_perk, choice, lost);
+    OfferPerk();
+}
+
+void CharScreen::DrawPick(Canvas* c, const LiveEntity& e) {
+    const Style& st = m_ui->Styles();
+    const Locale& loc = m_ui->Strings();
+    const int32_t x = m_x + kPickX, y = m_y + kPickY;
+    m_spots.clear();    // nothing under it can be clicked
+    c->Blit(*m_ui->Resources()->Image("gui/back/Perks.zar"), x, y);
+    const char* title = m_pick == Pick::Perk    ? "char_pickPerk"
+                        : m_pick == Pick::Tag   ? "char_pickTag"
+                        : m_pick == Pick::Trait ? "char_pickTrait"
+                                                : "char_loseTrait";
+    st.large.DrawAligned(c, x + 40, y + 16, x + kPickListX1, y + 39, loc.Get(title), st.bosText, 0);
+
+    const int32_t total = static_cast<int32_t>(m_choices.size());
+    const bool bar = total > kPickRows;
+    m_choiceTop = std::max(0, std::min(m_choiceTop, total - kPickRows));
+    const int32_t x1 = x + kPickListX1 - (bar ? kScrollW : 0);
+    for (int32_t i = 0; i < kPickRows && m_choiceTop + i < total; ++i) {
+        const int32_t row = m_choiceTop + i, ry = y + kPickListY0 + kListPitch * i;
+        const std::string key = ChoiceName(m_pick, m_choices[static_cast<size_t>(row)]);
+        st.normal.Draw(c, x + kPickListX0 + 2, ry, loc.Get("name_" + key),
+                       row == m_choice ? st.consoleSelect : st.consoleGreen);
+        AddSpot(x + kPickListX0, ry, x1, ry + kListPitch, kChoice0 + row);
+    }
+    if (bar) {
+        const int32_t y0 = y + kPickListY0, y1 = y0 + kListPitch * kPickRows;
+        Button(c, x1, y0, "gui/btn/scrollu", kPickUp);
+        Button(c, x1, y1 - kScrollArrow, "gui/btn/scrolld", kPickDown);
+        DrawScroller(c, x1, y0 + kScrollArrow, y1 - kScrollArrow, m_choiceTop, kPickRows, total,
+                     st.consoleGreen);
+    }
+    if (m_choice >= 0) {
+        DrawDescription(c, e, x + kPickPipX, y + kPickPipY,
+                        ChoiceName(m_pick, m_choices[static_cast<size_t>(m_choice)]));
+    }
+    SmallButton(c, x + 30, y + 190, kPickDone, "genericGui_done");
+    SmallButton(c, x + 160, y + 190, kPickCancel, "genericGui_cancel");
 }
 
 // `WCharacter::FinalizeCharacterCreation@00467900`: the edited sheet becomes the
@@ -150,8 +259,9 @@ void CharScreen::Draw(Scene* scene, Canvas* c, int32_t x, int32_t y) {
     DrawStatus(scene, c, e);
     DrawSkills(c);
     DrawTabs(c, e);
-    DrawDescription(c, e);
+    DrawDescription(c, e, x + kPipX, y + kPipY, m_key);
     DrawButtons(c);
+    if (m_pick != Pick::None) DrawPick(c, e);
 }
 
 // `WPortraitWindow@004d3d80`: the squad, two by three, at (600, 0).
@@ -428,18 +538,18 @@ void CharScreen::DrawTabs(Canvas* c, const LiveEntity& e) {
 // @004ba750` for a key and `UpdateEntityStatComparison@004ba9d0` for the member,
 // and laid out by `UpdateStatComparisonDisplay@004bab00`: the text runs down the
 // left and the picture sits in a column at the right, as wide as it needs.
-void CharScreen::DrawDescription(Canvas* c, const LiveEntity& e) {
+void CharScreen::DrawDescription(Canvas* c, const LiveEntity& e, int32_t x, int32_t y,
+                                 const std::string& key) {
     const Style& st = m_ui->Styles();
     const Locale& loc = m_ui->Strings();
-    const int32_t x = m_x + kPipX, y = m_y + kPipY;
     constexpr uint32_t kBlack = 0x000000, kInk = 0x141400;
     std::string title = e.ShownName(), text = "desc_" + e.displayName, note;
     const Art* picture = nullptr;
-    if (!m_key.empty()) {
-        title = loc.Get("name_" + m_key);
-        text = "desc_" + m_key;
-        if (loc.Has("mod_" + m_key)) note = loc.Get("mod_" + m_key);
-        picture = m_ui->Resources()->Image("gui/pip/" + m_key + ".zar");
+    if (!key.empty()) {
+        title = loc.Get("name_" + key);
+        text = "desc_" + key;
+        if (loc.Has("mod_" + key)) note = loc.Get("mod_" + key);
+        picture = m_ui->Resources()->Image("gui/pip/" + key + ".zar");
     }
     st.tallThin.DrawAligned(c, x + 12, y + 9, x + 287, y + 39, title, kBlack, 0);
     st.console.DrawAligned(c, x + 8, y + 25, x + 283, y + 35, note, kBlack, 1);
@@ -478,22 +588,22 @@ void CharScreen::DrawDescription(Canvas* c, const LiveEntity& e) {
 
 // Small `WBOSButton`s (`@0065bcb0`): one of eleven plates, the lamp at its left
 // end, which lights while the button is held, and the label.
+void CharScreen::SmallButton(Canvas* c, int32_t x, int32_t y, int32_t id, const char* key) {
+    const Art* plate =
+        m_ui->Resources()->Image("gui/btn/small/" + std::to_string(id * 7 % 11) + ".zar");
+    c->Blit(*plate, x, y);
+    c->Blit(*m_ui->Resources()->Image(Pressed(id) ? "gui/btn/small/dn.zar"
+                                                  : "gui/btn/small/up.zar"),
+            x, y);
+    m_ui->Styles().medium.DrawAligned(c, x + kBosLabelSmall.x0, y + kBosLabelSmall.y0,
+                                      x + kBosLabelSmall.x1, y + kBosLabelSmall.y1,
+                                      m_ui->Strings().Get(key), m_ui->Styles().bosText, 0);
+    AddSpot(x, y, x + plate->w, y + plate->h, id);
+}
+
 void CharScreen::DrawButtons(Canvas* c) {
-    const struct { int32_t x, y, id; const char* key; } kButtons[2] = {
-        {320, 442, kDone, "genericGui_done"}, {450, 442, kCancel, "genericGui_cancel"}};
-    for (const auto& b : kButtons) {
-        const int32_t x = m_x + b.x, y = m_y + b.y;
-        const Art* plate =
-            m_ui->Resources()->Image("gui/btn/small/" + std::to_string(b.id * 7 % 11) + ".zar");
-        c->Blit(*plate, x, y);
-        c->Blit(*m_ui->Resources()->Image(Pressed(b.id) ? "gui/btn/small/dn.zar"
-                                                        : "gui/btn/small/up.zar"),
-                x, y);
-        m_ui->Styles().medium.DrawAligned(c, x + kBosLabelSmall.x0, y + kBosLabelSmall.y0,
-                                          x + kBosLabelSmall.x1, y + kBosLabelSmall.y1,
-                                          m_ui->Strings().Get(b.key), m_ui->Styles().bosText, 0);
-        AddSpot(x, y, x + plate->w, y + plate->h, b.id);
-    }
+    SmallButton(c, m_x + 320, m_y + 442, kDone, "genericGui_done");
+    SmallButton(c, m_x + 450, m_y + 442, kCancel, "genericGui_cancel");
 }
 
 // ---------------------------------------------------------------------------
@@ -606,7 +716,16 @@ bool CharScreen::MouseUp(Scene* scene, int32_t x, int32_t y, bool shift, bool ct
         if (id == kDone) Accept(scene);
         return true;
     }
-    if (id == kPlus || id == kMinus) {
+    if (id >= kChoice0) {
+        m_choice = id - kChoice0;
+        m_textTop = 0;
+    } else if (id == kPickUp || id == kPickDown) {
+        m_choiceTop += id == kPickUp ? -1 : 1;
+    } else if (id == kPickDone || id == kPickCancel) {
+        Sound(scene, "sound/game/BUTN_SmallRed.wav");
+        if (id == kPickDone) PickDone();
+        else m_pick = Pick::None;
+    } else if (id == kPlus || id == kMinus) {
         Sound(scene, "sound/game/BUTN_Number.wav");
         StepSkill(id == kPlus, shift, ctrl);
     } else if (id == kListUp || id == kListDown) {
