@@ -43,7 +43,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - both hands: an attack comes from the selected one, and each hand's weapon keeps its own rounds, in saves too;
   - ammunition: a weapon is loaded from its owner's pack when it's equipped or reloaded, and its rounds go back there when it's put away. What enemies carry is all they have, and it's left on the body;
   - who can use what: each kind of character is limited to some weapon and armour types, and weapons and armour ask for a minimum of some stats, mostly strength (`Actor::CanUseItem@00558f60`). Anyone can hold a weapon, but attacking with one they can't use is refused. Armour they can't use can't be put on, and gives nothing to someone placed wearing it. Clubs, blades, spears, fists and miniguns can't be used lying down;
-  - enemies' hands: every two seconds, an enemy puts away a gun it has no rounds for, and changes to the other hand or its fists. From a short weapon it changes to one that reaches further;
+  - enemies' hands: every two seconds, an enemy puts away a gun it has no rounds for, and changes to the other hand or its fists. From a short weapon it changes to one that reaches further. It also takes the weapon most likely to hit from its pack, or from the ground within about 2 m, when that one reaches further than the one in hand;
   - burst and spray allotment;
   - the shotgun cone's range multiplier;
   - blasts: grenades, rockets and the other weapons with a damage radius hit everyone within it, the thrower included, and each target rolls its own chance. A missed throw or rocket still explodes, off target;
@@ -283,7 +283,6 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
-| Enemies' weapons | Enemies pick a mode and a hand, but they don't take a better weapon from the pack or the ground (`SphereSearch_2@005224c0`). |
 | Radiation and poison | Someone who glows doesn't give off light, the Geiger counter doesn't click, nobody heals or dies of radiation as the hours pass (`Actor::MaybeHealOverTime@0057c770`), and the character screen doesn't show either condition. What a trip does to poison in the original isn't traced; here it waits. |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |

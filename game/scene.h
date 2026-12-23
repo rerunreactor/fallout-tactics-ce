@@ -1351,6 +1351,8 @@ private:
     bool ReloadWeapon(LiveEntity& e);
     bool ItemFromPath(const std::string& entPath, int32_t count, LiveEntity::InvItem* out,
                       std::string* whyNot) const;
+    WeaponDef HeldWeapon(const LiveEntity::InvItem& item) const;
+    void TakeFromGround(LiveEntity& a, LiveEntity& t);
     std::string AmmoEntFor(const WeaponDef& w) const;
     void SetLoadedAmmo(WeaponDef& w, const std::string& entPath) const;
     int32_t FindAmmo(const LiveEntity& e, int32_t hand) const;
@@ -1428,6 +1430,7 @@ private:
     bool CanUse(const LiveEntity& e, const WeaponDef& w, bool prone) const;
     bool HandUsable(const LiveEntity& e, int32_t hand) const;
     void AiChooseHand(int32_t entity);
+    void AiFindWeapon(BaseAiState& s);
     void AiChooseWeaponMode(BaseAiState& s);
     bool AiAttackHurtsFriends(const LiveEntity& e, int32_t target) const;
     float DemeanourFlee(BaseAiState& s);
