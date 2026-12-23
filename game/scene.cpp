@@ -900,27 +900,39 @@ void Scene::AddLiveEntities(size_t first, size_t last, size_t firstSquad) {
     }
 }
 
+namespace {
+
+// A reference names its target's slot and that slot's sequence number; the null
+// entity is slot 0.
+void PutRef(Esh* owner, const char* name, const EntityInstance* target) {
+    const uint32_t slot = target != nullptr ? static_cast<uint32_t>(target->slot) : 0;
+    const uint32_t seq = target != nullptr ? static_cast<uint32_t>(target->idB) : 0;
+    EshProp* p = owner->FindMut(name);
+    if (p == nullptr) p = owner->Add(name, kEshEntityRef, 4);
+    p->type = kEshEntityRef;
+    p->payload = {static_cast<uint8_t>(slot & 0xFF), static_cast<uint8_t>((slot >> 8) & 0xFF),
+                  static_cast<uint8_t>(seq & 0xFF), static_cast<uint8_t>((seq >> 8) & 0xFF)};
+}
+
+}  // namespace
+
 int32_t Scene::AddRecord(EntityInstance rec, const std::string& className) {
     EntityFile& file = m_world.entityFile;
     rec.className = className;
     const auto cls = std::find(file.classNames.begin(), file.classNames.end(), className);
     rec.classIndex = static_cast<int32_t>(cls - file.classNames.begin());
     if (cls == file.classNames.end()) file.classNames.push_back(className);
-    rec.idB = 1;
-    EntitySlot row;
-    row.idB = 1;
-    row.classIndex = static_cast<uint16_t>(rec.classIndex);
-    file.slots.push_back(row);
-    rec.slot = static_cast<int32_t>(file.slots.size());
-    file.slotCount = static_cast<uint16_t>(file.slots.size() + 1);
+    rec.slot = file.TakeSlot(static_cast<uint16_t>(rec.classIndex));
+    if (rec.slot == 0) return 0;
+    rec.idB = file.slots[static_cast<size_t>(rec.slot) - 1].idB;
     m_slotIndex[rec.slot] = file.entities.size();
     file.entities.push_back(std::move(rec));
     file.liveCount = static_cast<uint16_t>(file.entities.size());
-    return static_cast<int32_t>(file.slots.size());
+    return file.entities.back().slot;
 }
 
 int32_t Scene::AddEntity(EntityInstance rec, const std::string& className) {
-    AddRecord(std::move(rec), className);
+    if (AddRecord(std::move(rec), className) == 0) return -1;
     const size_t n = m_world.entityFile.entities.size(), before = m_entities.size();
     AddLiveEntities(n - 1, n, n);
     if (m_entities.size() == before) return -1;
@@ -1116,11 +1128,7 @@ void Scene::PlaceEncounter(const std::vector<EncounterForce>& forces) {
             ++placed;
             if (!m_entities.back().isActor) continue;
             EntityInstance ai;
-            ft::EshProp attached;
-            attached.name = "Attached";
-            attached.type = ft::kEshEntityRef;
-            attached.payload = {static_cast<uint8_t>(slot), static_cast<uint8_t>(slot >> 8), 1, 0};
-            ai.esh.props.push_back(attached);
+            PutRef(&ai.esh, "Attached", &m_world.entityFile.entities[m_slotIndex[slot]]);
             AddRecord(std::move(ai), "BaseAI");
         }
         EntityInstance controller;
@@ -1282,31 +1290,18 @@ void Scene::ResolveEntities() {
             kept.reserve(m_world.entityFile.entities.size());
             for (EntityInstance& e : m_world.entityFile.entities) {
                 if (e.className == "Actor" && e.playerIndex == m_spawnPlayer) {
-                    const size_t row = static_cast<size_t>(e.slot) - 1;
-                    if (row < m_world.entityFile.slots.size()) {
-                        m_world.entityFile.slots[row].classIndex = 0xffff;
-                    }
+                    m_world.entityFile.FreeSlot(e.slot);
                     continue;
                 }
                 kept.push_back(std::move(e));
             }
             m_world.entityFile.entities = std::move(kept);
         }
-        // Each new member takes the next slot after the table's last, which is
-        // what the original's slot allocator does with a free list it does not
-        // have here.
         const size_t beforeAdd = m_world.entityFile.entities.size();
-        int32_t classIdx = -1;
-        for (size_t c = 0; c < m_world.entityFile.classNames.size(); ++c) {
-            if (m_world.entityFile.classNames[c] == "Actor") {
-                classIdx = static_cast<int32_t>(c);
-                break;
-            }
-        }
         for (EntityInstance& e : squadInsts) {
             std::string perr;
             const EntProto* proto = m_protos->Get(e.entPath, &perr);
-            if (proto == nullptr || classIdx < 0) continue;
+            if (proto == nullptr) continue;
             e.esh = proto->block.esh;
             float frame[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
             for (int k = 0; k < 9; ++k) frame[k] = e.rot[k];
@@ -1315,16 +1310,8 @@ void Scene::ResolveEntities() {
             e.esh.PutString("EntPath", e.entPath, 4);
             e.esh.PutInt("Player Index", e.playerIndex);
             if (e.hasRotation) e.esh.PutInt("animationRotation", e.animationRotation);
-            EntitySlot row;
-            row.classIndex = static_cast<uint16_t>(classIdx);
-            m_world.entityFile.slots.push_back(row);
-            e.slot = static_cast<int32_t>(m_world.entityFile.slots.size());
-            e.classIndex = classIdx;
-            e.className = "Actor";
-            m_world.entityFile.entities.push_back(e);
+            AddRecord(std::move(e), "Actor");
         }
-        m_world.entityFile.slotCount =
-            static_cast<uint16_t>(m_world.entityFile.slots.size() + 1);
         m_world.entityFile.liveCount =
             static_cast<uint16_t>(m_world.entityFile.entities.size());
         m_squadAdded = m_world.entityFile.entities.size() - beforeAdd;
@@ -6039,14 +6026,11 @@ void Scene::LoadAI() {
             liveBySlot[m_world.entityFile.entities[n].slot] = it->second;
         }
     }
-    auto entityRef = [](const Esh& esh, const char* name) -> int32_t {
-        for (const ft::EshProp& p : esh.props) {
-            if (p.name == name && p.payload.size() >= 4) {
-                const int32_t id = p.payload[0] | (p.payload[1] << 8);
-                return id == 0 ? -1 : id;   // slot 0 is the reserved null
-            }
-        }
-        return -1;
+    // A stale reference names nobody: the squad takes the slots of the map's
+    // placeholders, whose AIs and controllers are still there.
+    auto entityRef = [this](const Esh& esh, const char* name) -> int32_t {
+        const EntityInstance* target = ResolveRef(esh, name);
+        return target != nullptr ? target->slot : -1;
     };
 
     // --- the controllers, and the waypoint routes -------------------------
@@ -11575,56 +11559,109 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
     // An entity's carried items are SEPARATE SLOTS pointed at by a
     // `kEshEntityRef` (see `Scene::ResolveRef` and NOTES 89) -- that is how the
     // shipped save stores a squad member's rifle, and it is how this writes one
-    // back.  `AddItem` appends the item's own record and returns its slot.
-    auto classIndexFor = [&](const std::string& name) -> int32_t {
-        for (size_t c = 0; c < copy.entityFile.classNames.size(); ++c) {
-            if (copy.entityFile.classNames[c] == name) return static_cast<int32_t>(c);
-        }
-        copy.entityFile.classNames.push_back(name);
-        return static_cast<int32_t>(copy.entityFile.classNames.size() - 1);
+    // back.  Records are known by their index, which holds while slots are freed
+    // and taken again; no reference into the vector holds across `addRecord`.
+    std::vector<EntityInstance>& recs = copy.entityFile.entities;
+    std::vector<bool> gone(recs.size(), false);
+    auto freeRecord = [&](int32_t index) {
+        if (index < 0 || gone[static_cast<size_t>(index)]) return;
+        gone[static_cast<size_t>(index)] = true;
+        copy.entityFile.FreeSlot(recs[static_cast<size_t>(index)].slot);
+    };
+    auto addRecord = [&](EntityInstance rec, const std::string& cls) -> int32_t {
+        std::vector<std::string>& names = copy.entityFile.classNames;
+        const auto at = std::find(names.begin(), names.end(), cls);
+        rec.className = cls;
+        rec.classIndex = static_cast<int32_t>(at - names.begin());
+        if (at == names.end()) names.push_back(cls);
+        rec.slot = copy.entityFile.TakeSlot(static_cast<uint16_t>(rec.classIndex));
+        if (rec.slot == 0) return -1;
+        rec.idB = copy.entityFile.slots[static_cast<size_t>(rec.slot) - 1].idB;
+        recs.push_back(std::move(rec));
+        gone.push_back(false);
+        return static_cast<int32_t>(recs.size() - 1);
     };
     auto addItem = [&](const std::string& entPath, const std::string& cls) -> int32_t {
-        if (entPath.empty()) return 0;
+        if (entPath.empty()) return -1;
         std::string perr;
         const EntProto* proto = m_protos->Get(entPath, &perr);
-        if (proto == nullptr) return 0;
+        if (proto == nullptr) return -1;
         EntityInstance item;
-        item.className = proto->block.className.empty() ? cls : proto->block.className;
-        item.classIndex = classIndexFor(item.className);
         item.esh = proto->block.esh;
         item.esh.PutString("EntPath", entPath, 4);
         item.entPath = entPath;
-        item.idA = 0;
-        item.idB = 1;
-        EntitySlot row;
-        row.idA = 0;
-        row.idB = 1;
-        row.classIndex = static_cast<uint16_t>(item.classIndex);
-        copy.entityFile.slots.push_back(row);
-        item.slot = static_cast<int32_t>(copy.entityFile.slots.size());
-        copy.entityFile.entities.push_back(std::move(item));
-        return copy.entityFile.entities.back().slot;
+        return addRecord(std::move(item),
+                         proto->block.className.empty() ? cls : proto->block.className);
     };
-    auto setRef = [](Esh* owner, const char* prop, int32_t slot) {
-        EshProp* p = owner->FindMut(prop);
-        if (p == nullptr) {
-            EshProp np;
-            np.name = prop;
-            np.type = kEshEntityRef;
-            owner->props.push_back(std::move(np));
-            p = &owner->props.back();
+    auto recordAt = [&](int32_t index) -> const EntityInstance* {
+        return index < 0 ? nullptr : &recs[static_cast<size_t>(index)];
+    };
+    // The record a property of `esh` names, in the world as it was loaded.
+    auto named = [&](const Esh& esh, const std::string& prop) -> int32_t {
+        const EntityInstance* r = ResolveRef(esh, prop);
+        return r == nullptr ? -1 : static_cast<int32_t>(r - m_world.entityFile.entities.data());
+    };
+
+    // Somebody picked these up off the ground.
+    for (const LiveEntity& e : m_entities) {
+        if (e.taken && e.misIndex < gone.size()) freeRecord(static_cast<int32_t>(e.misIndex));
+    }
+
+    auto dropWorn = [&](int32_t index) {
+        if (index < 0) return;
+        freeRecord(named(m_world.entityFile.entities[static_cast<size_t>(index)].esh, "Ammo"));
+        freeRecord(index);
+    };
+    // The map's overrides took effect as the actors appeared, and nobody applies
+    // them to a saved game.
+    auto settle = [&](size_t owner, const std::string& slot) {
+        Esh& esh = recs[owner].esh;
+        bool ov = false;
+        if (m_opt.saveWorld == nullptr) esh.GetBool(slot + "_override", &ov);
+        if (!ov) return;
+        dropWorn(named(esh, slot));
+        PutRef(&esh, slot.c_str(), recordAt(named(esh, slot + "_")));
+        PutRef(&esh, (slot + "_").c_str(), nullptr);
+        esh.PutBool(slot + "_override", false);
+    };
+    // Puts what's worn into one of the three slots: the record that's there when
+    // it's of the same item, a new one otherwise.
+    auto wear = [&](size_t owner, const std::string& slot, const std::string& path,
+                    const std::string& cls) -> int32_t {
+        const int32_t had = named(recs[owner].esh, slot);
+        if (had >= 0 && IEq(recs[static_cast<size_t>(had)].entPath, path.c_str())) return had;
+        const int32_t worn = addItem(path, cls);
+        if (worn < 0) return -1;
+        dropWorn(had);
+        PutRef(&recs[owner].esh, slot.c_str(), recordAt(worn));
+        return worn;
+    };
+    // The magazine: an `Ammo` entity of its own whose `Count` is the rounds
+    // left, exactly as the shipped save stores it.
+    auto load = [&](int32_t weapon, const WeaponDef& w, int32_t rounds) {
+        if (weapon < 0) return;
+        int32_t mag = named(recs[static_cast<size_t>(weapon)].esh, "Ammo");
+        if (mag < 0) {
+            EntityInstance rec;
+            rec.esh.version = 1;
+            mag = addRecord(std::move(rec), "Ammo");
+            if (mag < 0) return;
+            PutRef(&recs[static_cast<size_t>(weapon)].esh, "Ammo", recordAt(mag));
         }
-        p->type = kEshEntityRef;
-        p->payload = {static_cast<uint8_t>(slot & 0xFF), static_cast<uint8_t>((slot >> 8) & 0xFF),
-                      1, 0};
+        EntityInstance& rec = recs[static_cast<size_t>(mag)];
+        rec.esh.PutInt("Count", rounds);
+        rec.esh.PutString("Ammo Type", w.ammoType, 9);
+        rec.esh.PutString("EntPath", w.loadedAmmo, 4);
+        rec.entPath = w.loadedAmmo;
     };
     for (const LiveEntity& e : m_entities) {
-        if (e.misIndex >= copy.entityFile.entities.size()) continue;
+        if (e.misIndex >= m_world.entityFile.entities.size()) continue;
 
-        // Every item record is appended FIRST: `addItem` pushes onto the same
-        // vector the record being edited lives in, so no reference into it may
-        // be held across the calls.
-        int32_t hands[2] = {0, 0}, magazines[2] = {0, 0}, armour = 0;
+        for (const char* slot : {"Hand1", "Hand2", "Armour"}) settle(e.misIndex, slot);
+
+        // What the actor is holding.  Only the three worn slots are written:
+        // the backpack is an `Inventory` entity with its own `ILink<n>` chain
+        // and is still carried by the roster instead (NOTES 118).
         // A gunner's hand holds the vehicle's gun, which belongs to the
         // vehicle; the save keeps the gunner's own weapon, and the load seats
         // the gunner and hands the gun over again.
@@ -11632,53 +11669,12 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
             const bool stashed = e.gunnerHolds >= 0 && h == e.handSelected;
             const WeaponDef& w = stashed ? e.stashedWeapon : e.Hand(h);
             if (!w.valid) continue;
-            hands[h] = addItem(w.path, "Weapon");
-            if (hands[h] == 0 || w.magazine <= 0) continue;
-            // The magazine: an `Ammo` entity of its own whose `Count` is
-            // the rounds left, exactly as the shipped save stores it.
-            EntityInstance mag;
-            mag.className = "Ammo";
-            mag.classIndex = classIndexFor("Ammo");
-            mag.esh.version = 1;
-            mag.esh.PutInt("Count", stashed ? e.stashedAmmo : e.HandAmmo(h));
-            mag.esh.PutString("Ammo Type", w.ammoType, 9);
-            mag.esh.PutString("EntPath", w.loadedAmmo, 4);
-            mag.entPath = w.loadedAmmo;
-            mag.idB = 1;
-            EntitySlot mrow;
-            mrow.idB = 1;
-            mrow.classIndex = static_cast<uint16_t>(mag.classIndex);
-            copy.entityFile.slots.push_back(mrow);
-            mag.slot = static_cast<int32_t>(copy.entityFile.slots.size());
-            magazines[h] = mag.slot;
-            copy.entityFile.entities.push_back(std::move(mag));
+            const int32_t held = wear(e.misIndex, h == 0 ? "Hand1" : "Hand2", w.path, "Weapon");
+            if (w.magazine > 0) load(held, w, stashed ? e.stashedAmmo : e.HandAmmo(h));
         }
-        if (!e.armour.path.empty()) armour = addItem(e.armour.path, "Armour");
-
-        for (EntityInstance& rec : copy.entityFile.entities) {
-            for (int h = 0; h < 2; ++h) {
-                if (magazines[h] == 0 || rec.slot != hands[h]) continue;
-                setRef(&rec.esh, "Ammo", magazines[h]);
-            }
-        }
+        if (!e.armour.path.empty()) wear(e.misIndex, "Armour", e.armour.path, "Armour");
 
         Esh& esh = copy.entityFile.entities[e.misIndex].esh;
-
-        // The map's overrides took effect as the actors appeared, and nobody
-        // applies them to a saved game.
-        for (const char* name : {"Hand1", "Hand2", "Armour"}) {
-            const std::string slot = name;
-            bool ov = false;
-            if (m_opt.saveWorld == nullptr) esh.GetBool(slot + "_override", &ov);
-            if (!ov) continue;
-            EshProp* twin = esh.FindMut(slot + "_");
-            EshProp* own = esh.FindMut(slot);
-            if (own != nullptr && own->type == kEshEntityRef) {
-                own->payload.assign(4, 0);
-                if (twin != nullptr) std::swap(own->payload, twin->payload);
-            }
-            esh.FindMut(slot + "_override")->payload.assign(1, 0);
-        }
 
         // The "frame" property: a 3x3 orientation then the position, in metres
         // (`kEntityWorldScale` world units to the metre).
@@ -11704,21 +11700,6 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
             const std::string name = std::string("Injured ") + BodyLocationName(loc);
             if (e.injured[loc] || esh.Find(name) != nullptr) esh.PutBool(name, e.injured[loc]);
         }
-
-        // What the actor is holding.  Only the three worn slots are written:
-        // the backpack is an `Inventory` entity with its own `ILink<n>` chain
-        // and is still carried by the roster instead (NOTES 118).
-        for (int h = 0; h < 2; ++h) {
-            if (hands[h] == 0) continue;
-            setRef(&esh, h == 0 ? "Hand1" : "Hand2", hands[h]);
-            // The hand is only read when the instance does NOT claim an
-            // override, so clear the flag.
-            if (EshProp* ov = esh.FindMut(h == 0 ? "Hand1_override" : "Hand2_override")) {
-                ov->type = kEshBool;
-                ov->payload.assign(1, 0);
-            }
-        }
-        if (armour != 0) setRef(&esh, "Armour", armour);
     }
     // Who rides what.  Every entity's `Vehicle` reference (Entity+0x193) names
     // the vehicle it is in, and a vehicle's `driver`, `gunner` and `seat0` ..
@@ -11726,23 +11707,12 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
     // serializes them.  A reference is the target's slot and its sequence
     // number.  The vehicle's side (Vehicle+0x163) is its `Player Index`.
     auto refTo = [&](Esh* owner, const char* prop, int32_t index) {
-        EshProp* p = owner->FindMut(prop);
-        if (p == nullptr) {
-            if (index < 0) return;
-            EshProp np;
-            np.name = prop;
-            np.type = kEshEntityRef;
-            owner->props.push_back(std::move(np));
-            p = &owner->props.back();
+        if (index < 0) {
+            if (owner->Find(prop) != nullptr) PutRef(owner, prop, nullptr);
+            return;
         }
-        p->type = kEshEntityRef;
-        p->payload.assign(4, 0);
-        if (index < 0) return;
-        const LiveEntity& t = m_entities[static_cast<size_t>(index)];
-        if (t.misIndex >= copy.entityFile.entities.size()) return;
-        const EntityInstance& rec = copy.entityFile.entities[t.misIndex];
-        p->payload = {static_cast<uint8_t>(rec.slot & 0xFF), static_cast<uint8_t>((rec.slot >> 8) & 0xFF),
-                      static_cast<uint8_t>(rec.idB & 0xFF), static_cast<uint8_t>((rec.idB >> 8) & 0xFF)};
+        const size_t at = m_entities[static_cast<size_t>(index)].misIndex;
+        PutRef(owner, prop, at < recs.size() ? &recs[at] : nullptr);
     };
     for (size_t i = 0; i < m_entities.size(); ++i) {
         const LiveEntity& e = m_entities[i];
@@ -11775,40 +11745,23 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
             continue;
         }
         EntityInstance mag;
-        mag.className = "Ammo";
-        mag.classIndex = classIndexFor("Ammo");
         mag.esh.version = 1;
         mag.esh.PutInt("Count", rounds);
         mag.esh.PutString("Ammo Type", v.vehicleWeapon.ammoType, 9);
-        mag.idB = 1;
-        EntitySlot mrow;
-        mrow.idB = 1;
-        mrow.classIndex = static_cast<uint16_t>(mag.classIndex);
-        copy.entityFile.slots.push_back(mrow);
-        mag.slot = static_cast<int32_t>(copy.entityFile.slots.size());
-        const int32_t magSlot = mag.slot;
-        copy.entityFile.entities.push_back(std::move(mag));
-        setRef(&copy.entityFile.entities[t.misIndex].esh, "Ammo", magSlot);
+        const int32_t added = addRecord(std::move(mag), "Ammo");
+        if (added >= 0) PutRef(&recs[t.misIndex].esh, "Ammo", recordAt(added));
     }
 
-    // An item somebody picked up off the ground is gone, and its slot is free.
-    std::vector<bool> taken(copy.entityFile.entities.size(), false);
-    for (const LiveEntity& e : m_entities) {
-        if (e.taken && e.misIndex < taken.size()) taken[e.misIndex] = true;
-    }
+    // The occupied slots, in order.
     std::vector<EntityInstance> kept;
-    for (size_t i = 0; i < copy.entityFile.entities.size(); ++i) {
-        EntityInstance& rec = copy.entityFile.entities[i];
-        const size_t row = static_cast<size_t>(rec.slot) - 1;
-        if (taken[i] && row < copy.entityFile.slots.size()) {
-            copy.entityFile.slots[row].classIndex = 0xffff;
-        } else {
-            kept.push_back(std::move(rec));
-        }
+    for (size_t i = 0; i < recs.size(); ++i) {
+        if (!gone[i]) kept.push_back(std::move(recs[i]));
     }
-    copy.entityFile.entities = std::move(kept);
+    std::sort(kept.begin(), kept.end(), [](const EntityInstance& a, const EntityInstance& b) {
+        return a.slot < b.slot;
+    });
+    recs = std::move(kept);
 
-    copy.entityFile.slotCount = static_cast<uint16_t>(copy.entityFile.slots.size() + 1);
     copy.entityFile.liveCount = static_cast<uint16_t>(copy.entityFile.entities.size());
 
     // The clock: `<sgd>` +0x2e7 and `<SSG>` are seconds, and the port's tick is

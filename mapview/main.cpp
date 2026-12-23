@@ -302,7 +302,7 @@ int CmdEntities(const World& w, const PathIndex* entIndex, const PathIndex* spri
     std::printf("slots               %d (slot 0 reserved), %zu occupied, %zu empty\n",
                 ef.slotCount, ef.entities.size(), ef.emptySlots);
     std::printf("live count          %d (header)\n", ef.liveCount);
-    std::printf("world entity count  %d (header)\n", ef.worldEntityCount);
+    std::printf("first empty slot    %d (header)\n", ef.firstFree);
     if (!ef.error.empty()) {
         std::printf("PARSE ERROR         %s\n", ef.error.c_str());
     }
