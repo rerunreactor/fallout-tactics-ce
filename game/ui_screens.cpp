@@ -2582,9 +2582,10 @@ bool Ui::Action(Scene* scene, const std::string& action) {
             if (i < 0 || static_cast<size_t>(i) >= scene->Entities().size()) return;
             const LiveEntity& e = scene->Entities()[static_cast<size_t>(i)];
             const WeaponDef& w = scene->ActiveWeapon(e);
-            if (w.valid && w.modes.size() > 1) {
-                const size_t next = (static_cast<size_t>(w.selectedMode) + 1) % w.modes.size();
-                scene->SetWeaponMode(i, w.modes[next].modeName);
+            // `Weapon::SetNextWeaponMode @005da0c0`.
+            if (w.valid && w.NumModes() > 1) {
+                const int32_t next = (w.selectedMode + 1) % w.NumModes();
+                scene->SetWeaponMode(i, w.modes[static_cast<size_t>(next)].modeName);
             }
         });
         return true;

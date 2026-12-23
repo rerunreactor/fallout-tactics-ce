@@ -375,6 +375,9 @@ struct WeaponDef {
     bool IsMelee() const;      // Weapon::IsMeleeAttack @ 005d9260
     bool IsUnarmed() const;    // Weapon::IsUnarmedAttack @ 005d9210
     int32_t ModeIndexByName(const std::string& name) const;
+    int32_t NumModes() const;  // Weapon::GetNumWeaponModes @ 005d9ff0
+    bool SelectStrongestMode();   // Weapon::CanWeaponAOE @ 005dbd50
+    void SelectLightestMode();    // Weapon::CanWeaponNotAOE @ 005dbf20
 };
 
 // A `Consumable`: food, drink or a chem.  What `Consumable::MaybeUseEntity

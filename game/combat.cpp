@@ -827,6 +827,53 @@ bool WeaponDef::IsUnarmed() const {
     return m != nullptr && IEquals(m->weaponSkill, "unarmed");
 }
 
+// Weapon::GetNumWeaponModes @ 005d9ff0: the enabled modes ahead of the first
+// one that isn't.
+int32_t WeaponDef::NumModes() const {
+    int32_t n = 0;
+    while (n < static_cast<int32_t>(modes.size()) && modes[static_cast<size_t>(n)].enabled) ++n;
+    return n;
+}
+
+// Weapon::CanWeaponAOE @ 005dbd50, which doesn't only ask: it selects the mode
+// with the most rounds times damage multiplier, cut to a whole number, and the
+// first of them on a tie.  True when that mode can catch more than its target:
+// three rounds or more, a Cone or a Radial spread.
+bool WeaponDef::SelectStrongestMode() {
+    selectedMode = 0;
+    int32_t best = 0;
+    const int32_t n = NumModes();
+    // PORT ADDITION: the wasp sting's first mode is disabled, which counts as
+    // no modes at all.  Take the first that is enabled.
+    for (size_t i = 0; n == 0 && i < modes.size(); ++i) {
+        if (modes[i].enabled) {
+            selectedMode = static_cast<int32_t>(i);
+            break;
+        }
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        const WeaponMode& m = modes[static_cast<size_t>(i)];
+        const int32_t score = static_cast<int32_t>(
+            static_cast<float>(std::max(m.ammoUsage, 1)) * m.damageMult);
+        if (score > best) {
+            best = score;
+            selectedMode = i;
+        }
+    }
+    const WeaponMode* m = Mode();
+    return m != nullptr && (m->ammoUsage >= 3 || IEquals(m->spreadType, "Cone") ||
+                            IEquals(m->spreadType, "Radial"));
+}
+
+// Weapon::CanWeaponNotAOE @ 005dbf20: the mode that uses the fewest rounds.
+void WeaponDef::SelectLightestMode() {
+    selectedMode = 0;
+    const int32_t n = NumModes();
+    for (int32_t i = 1; i < n; ++i) {
+        if (modes[static_cast<size_t>(i)].ammoUsage < Mode()->ammoUsage) selectedMode = i;
+    }
+}
+
 int32_t WeaponDef::ModeIndexByName(const std::string& name) const {
     for (size_t i = 0; i < modes.size(); ++i) {
         if (modes[i].enabled && IEquals(name, modes[i].modeName.c_str())) {
@@ -913,14 +960,11 @@ bool ReadWeapon(const Esh& esh, WeaponDef* out) {
         ReadMode(m, &mode);
         out->modes.push_back(std::move(mode));
     }
-    // Weapon::SetWeaponModeByIndex's default is the first enabled mode.
-    out->selectedMode = 0;
-    for (size_t i = 0; i < out->modes.size(); ++i) {
-        if (out->modes[i].enabled) {
-            out->selectedMode = static_cast<int32_t>(i);
-            break;
-        }
-    }
+    // Weapon::ApplyEquip @ 005d9790 ends with SelectStrongestMode, so a weapon
+    // starts in it, and an automatic one in its burst.  It runs whenever one is
+    // equipped, and for everyone's hands as a mission starts (World::
+    // ValidateSpawnPointsAndAssignTeamColors @ 004f53d0).
+    out->SelectStrongestMode();
     out->valid = !out->modes.empty();
     return out->valid;
 }

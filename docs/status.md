@@ -39,6 +39,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - The to-hit sum uses the original's terms and constants.
 - Also ported:
   - critical chance and critical effects, and the single-player rule that spares the squad: no critical lands on a target without a BaseAI while the world clock reads under three game days, which is all of a mission in practice;
+  - weapon modes: a weapon starts in its strongest mode when it's equipped, which for an automatic one is the burst. Enemies choose again every two seconds, and drop to single shots with fewer than 10 spare rounds or when a burst would hit more friend than foe;
   - burst and spray allotment;
   - the shotgun cone's range multiplier;
   - blasts: grenades, rockets and the other weapons with a damage radius hit everyone within it, the thrower included, and each target rolls its own chance. A missed throw or rocket still explodes, off target;
@@ -171,7 +172,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Line of fire and cover | Walks the navigation grid, using tile flags (ethereal, window, cover, climbable) whose meanings come from the data. | The original uses a swept-box search through the map. |
 | Vehicles in the turn queue | Only a vehicle with a driver is queued, and whether its turn is over is checked every tick. | The original queues every vehicle of a side and asks at each think, every 0.25 s; an empty vehicle's turn ends as soon as it starts, so neither shows. |
 | Bursts | Shots are allotted with the original's rule. Each target that takes a hit rolls one critical, as the original does, using our single-shot critical chance with the target's capped burst chance. | Whether the mode's damage multiplier applies to burst rolls is still open, and the original's critical chance (`CalculateAttackApproachScore@0061c170`) isn't ported. |
-| Blasts | A blast goes off at the moment of the throw or shot. A wall between the thrower and where a missed throw lands doesn't stop it. Each victim's critical uses the burst rule above. The blast's secondary damage (knock-over, stun, poison, radiation) isn't applied, and the AI doesn't avoid catching its own side, with a blast or a burst. | The projectile's flight (`CombatFX`), `ApplySecondaryDamageEffects@00619cb0` and `ChooseWeaponModeAvoidingFriendlyFire@00520ac0` aren't ported. |
+| Blasts | A blast goes off at the moment of the throw or shot. A wall between the thrower and where a missed throw lands doesn't stop it. Each victim's critical uses the burst rule above. The blast's secondary damage (knock-over, stun, poison, radiation) isn't applied, and the AI doesn't avoid catching its own side. | The projectile's flight (`CombatFX`), `ApplySecondaryDamageEffects@00619cb0` and `ChooseWeaponModeAvoidingFriendlyFire@00520ac0` aren't ported. |
 | Large and Huge bodies | Get nothing from worn armour. | Inferred: no armoured sprites exist for them. |
 | Death animations | Chosen from damage type and overkill. | Mapped from the sprite sequence names. |
 | Melee modes with no stated range | 2 m. | Every shipped melee mode that does state a range says 2 m. |
@@ -278,6 +279,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
+| Enemies' weapons | Enemies pick a mode, but they don't swap hands, put an empty weapon away, or take a better one from the pack or the ground (the rest of `ChooseWeaponModeAvoidingFriendlyFire@00520ac0`). |
 | Thrown items landing | A thrown knife, spear, rock, dart or chakram stays in the hand. In the original it leaves the hand as it's thrown, the hand takes another from the pack, and the item lands where it hits (`CombatFX::Vtable467@00597860`). The port doesn't do any of that yet. |
 | Radiation and poison | The points that food, drink and chems add or take away are counted and saved, but nothing else adds any and they do no harm yet (`Actor::ApplyPoisonDamage@0057c000`). |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
@@ -307,7 +309,7 @@ None are open right now. Start with the bigger items below.
 
 | Item | Where to start |
 |---|---|
-| **Radial attacks, and what blasts still lack.** | `ApplyRadialWeaponAttack@006157b0`, reached from `FinalizeCombatMessageFields@00611730`; `ApplySecondaryDamageEffects@00619cb0`; the AI's `ChooseWeaponModeAvoidingFriendlyFire@00520ac0`. Check blasts with difftest `DMG` and `ATTACK` records for thrown weapons. |
+| **Radial attacks, and what blasts still lack.** | `ApplyRadialWeaponAttack@006157b0`, reached from `FinalizeCombatMessageFields@00611730`; `ApplySecondaryDamageEffects@00619cb0`. Check blasts with difftest `DMG` and `ATTACK` records for thrown weapons. |
 | **The burst damage multiplier.** We apply the mode's multiplier, as `Weapon::GetMinDmg@005d9930` does. Two recordings disagree on whether the original's rolls include it. | Record a session with burst fire, using the current logger. See [difftest/README.md](../difftest/README.md). |
 | **Saving mission script state.** Write the live triggers, variables and timers, and restore them on load. | `Scene::WriteWorldSave`, `MissionScript`. Check the round trip with `mapview --resave`, and against a save from the original. |
 | **Testing our saves in the original.** | Copy a save written by `fotgame` into a separate copy of the game, and open it from Load Game. Report what happens. |

@@ -1327,6 +1327,13 @@ private:
     // world clock reads under three game days.  See RollHits.
     bool CriticalWaived(const LiveEntity& target) const;
     // ResolveBurstAttackTargets @00614ac0: the shot allotment across the cone.
+    struct BurstCandidate {
+        int32_t idx;
+        int32_t chance;
+    };
+    // Who else stands in the cone of a burst at `target`, with the attacker's
+    // chance against each.
+    std::vector<BurstCandidate> BurstBystanders(const LiveEntity& e, int32_t target) const;
     void ResolveBurst(LiveEntity& e, const HitTerms& primaryTerms, int32_t shots,
                       float apBefore, int32_t ammoBefore);
     // @0061a420's critical roll for one burst target; its critical flags.
@@ -1379,6 +1386,9 @@ private:
     // The demeanour think functions.  Each returns the score the original's
     // returns: > 0 means "I acted", 0 means "fall through".
     float DemeanourAttack(BaseAiState& s);
+    // ChooseWeaponModeAvoidingFriendlyFire @00520ac0, the mode half of it.
+    void AiChooseWeaponMode(BaseAiState& s);
+    bool AiAttackHurtsFriends(const LiveEntity& e, int32_t target) const;
     float DemeanourFlee(BaseAiState& s);
     float DemeanourCover(BaseAiState& s);
     float DemeanourWander(BaseAiState& s);
