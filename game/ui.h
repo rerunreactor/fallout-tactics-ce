@@ -307,6 +307,11 @@ public:
     // the callers pre-seed it with the key).
     const std::string& Get(const std::string& key) const;
     bool Has(const std::string& key) const;
+    // The briefing's text, or an empty string. Missions 1 and 2 call it
+    // MISSION_BRIEF and the others MISSION_nn_BRIEF, some with `_W` behind it, so
+    // `BuildMissionBriefingText @006a7dd0` takes the first key that holds both
+    // `MISSION_` and `_BRIEF`.
+    std::string MissionBriefing() const;
 
 private:
     std::unordered_map<std::string, std::string> m_map;
@@ -374,6 +379,8 @@ public:
     // MILESTONE 10: the mission locale table, and the camera the speech
     // bubbles are placed against.
     void LoadMissionStrings(const std::string& misPath);
+    // The briefing of any mission, from that mission's own files alone.
+    std::string MissionBriefing(const std::string& misPath);
     // MILESTONE 12: the campaign screens (game/campaign_ui.cpp) draw with the
     // same resource root, style and string table as the in-mission interface.
     ResourceRoot* Resources() { return m_res.get(); }

@@ -2612,12 +2612,24 @@ std::vector<std::string> Ui::Wrap(const Font& f, const std::string& s, int32_t w
     return out;
 }
 
-void Ui::LoadMissionStrings(const std::string& misPath) {
-    if (!m_ready) return;
-    size_t a = misPath.find_last_of("/\\");
+static std::string MissionBaseName(const std::string& misPath) {
+    const size_t a = misPath.find_last_of("/\\");
     std::string base = a == std::string::npos ? misPath : misPath.substr(a + 1);
     const size_t dot = base.rfind('.');
-    if (dot != std::string::npos) base = base.substr(0, dot);
+    return dot == std::string::npos ? base : base.substr(0, dot);
+}
+
+std::string Ui::MissionBriefing(const std::string& misPath) {
+    if (!m_ready) return std::string();
+    Locale own;
+    const std::string dir = "locale/missions/" + MissionBaseName(misPath) + "/";
+    for (const std::string& f : Res()->List(dir, ".txt")) own.LoadMissionFile(f);
+    return own.MissionBriefing();
+}
+
+void Ui::LoadMissionStrings(const std::string& misPath) {
+    if (!m_ready) return;
+    const std::string base = MissionBaseName(misPath);
     size_t n = 0;
     for (const std::string& f : Res()->List("locale/missions/" + base + "/", ".txt")) {
         m_loc.LoadMissionFile(f);

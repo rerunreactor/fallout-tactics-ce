@@ -383,7 +383,19 @@ public:
     // --- progression -----------------------------------------------------
     void SetMissionState(const std::string& nameKey, MissionState st);
     int32_t FindCore(const std::string& nameKeyOrPath) const;
-    void ApplyTag(const std::string& tag);      // recruit pool + stock gates
+    // `ActionOpenMission`: the mission shows on the map from now on. True when
+    // that is news, that is, when it wasn't known or completed already.
+    bool OpenMission(const std::string& nameKey);
+    // `ActionMissionComplete`. The names are kept as the scripts give them.
+    void CompleteMission(const std::string& nameKey);
+    bool MissionCompleted(const std::string& nameKey) const;
+    std::vector<std::string> completed;         // Campaign+0x131
+    // `ActionRecruitPool` and `ActionQuarterMaster`: the rows of campaign.txt
+    // that carry the tag. Each tag counts once in a campaign.
+    void ApplyRecruitTag(const std::string& tag);
+    void ApplyStockTag(const std::string& tag);
+    void AddTaggedRecruits(const std::string& tag);
+    std::map<std::string, int32_t> TaggedStock(const std::string& tag) const;
     void SetVar(const std::string& k, const std::string& v);
     std::string Var(const std::string& k) const;
 

@@ -737,9 +737,10 @@ bool CampaignState::New(const std::string& assetsDir, std::string* errorOut) {
     roster.clear();
     pool.clear();
     stock.clear();
-    // `mission00` is the tag campaign.txt uses for the starting squad; every
-    // other tag is a campaign variable a mission sets.
-    ApplyTag("mission00");
+    completed.clear();
+    // `mission00` is the tag campaign.txt uses for the starting squad. The
+    // bunkers' scripts apply the other tags as missions are completed.
+    AddTaggedRecruits("mission00");
     for (const std::string& p : pool) {
         RosterMember m;
         m.entPath = p;
@@ -747,7 +748,6 @@ bool CampaignState::New(const std::string& assetsDir, std::string* errorOut) {
         roster.push_back(m);
     }
     pool.clear();
-    ApplyTag("mission01");
     Logf("new campaign: %s", file.info.c_str());
     return true;
 }
@@ -786,10 +786,34 @@ std::string CampaignState::Var(const std::string& k) const {
     return it == vars.end() ? std::string() : it->second;
 }
 
+// `ActionOpenMission::Vtable15 @0068a210` queues the name, and
+// `BuildMissionBriefingText @006a7dd0` then sets the mission's state to Visited,
+// which is the state whose name the world map shows.
+bool CampaignState::OpenMission(const std::string& nameKey) {
+    const int32_t i = FindCore(nameKey);
+    if (i < 0) {
+        Logf("open mission: no such mission '%s'", nameKey.c_str());
+        return false;
+    }
+    const bool news = cores[i].state != MissionState::Visited && !MissionCompleted(nameKey);
+    SetMissionState(nameKey, MissionState::Visited);
+    return news;
+}
+
+// `MarkMissionCompleteByName @006a84e0`.
+void CampaignState::CompleteMission(const std::string& nameKey) {
+    if (nameKey.empty() || MissionCompleted(nameKey)) return;
+    completed.push_back(nameKey);
+    Logf("mission '%s' completed", nameKey.c_str());
+}
+
+bool CampaignState::MissionCompleted(const std::string& nameKey) const {
+    return std::find(completed.begin(), completed.end(), nameKey) != completed.end();
+}
+
 // campaign.txt's `recruitsPool` and `quarterMaster` are both keyed by a tag,
-// and the tag becomes true when the campaign reaches that point.  Applying a
-// tag adds every row that carries it.
-void CampaignState::ApplyTag(const std::string& tag) {
+// and a script action applies every row that carries the one it names.
+void CampaignState::AddTaggedRecruits(const std::string& tag) {
     const std::string t = Lower(tag);
     for (const RecruitEntry& e : file.recruitPool) {
         if (Lower(e.tag) != t) continue;
@@ -803,10 +827,37 @@ void CampaignState::ApplyTag(const std::string& tag) {
             pool.erase(std::remove(pool.begin(), pool.end(), e.entPath), pool.end());
         }
     }
+}
+
+std::map<std::string, int32_t> CampaignState::TaggedStock(const std::string& tag) const {
+    const std::string t = Lower(tag);
+    std::map<std::string, int32_t> out;
     for (const StockEntry& e : file.quarterMaster) {
-        if (Lower(e.tag) == t) stock[e.entPath] += e.count;
+        if (Lower(e.tag) == t) out[e.entPath] += e.count;
     }
-    vars["TAG_" + tag] = "TRUE";
+    return out;
+}
+
+// PORT ADDITION: the port loads a bunker afresh on every visit, so its one-shot
+// triggers fire each time. The original keeps the bunker's own state instead.
+// These variables make a tag count once. Saves from before the two lists were
+// applied apart have one variable for both, `TAG_<tag>`.
+static bool FirstTime(std::map<std::string, std::string>* vars, const char* kind,
+                      const std::string& tag) {
+    if (vars->count("TAG_" + tag) != 0) return false;
+    return vars->emplace(kind + tag, "TRUE").second;
+}
+
+void CampaignState::ApplyRecruitTag(const std::string& tag) {
+    if (!FirstTime(&vars, "RECRUITS_", tag)) return;
+    AddTaggedRecruits(tag);
+    Logf("recruit pool: %s applied, %zu in the pool", tag.c_str(), pool.size());
+}
+
+void CampaignState::ApplyStockTag(const std::string& tag) {
+    if (!FirstTime(&vars, "STOCK_", tag)) return;
+    for (const auto& kv : TaggedStock(tag)) stock[kv.first] += kv.second;
+    Logf("quartermaster: %s applied, %zu kinds in stock", tag.c_str(), stock.size());
 }
 
 std::vector<std::string> CampaignState::DeployedPaths() const {

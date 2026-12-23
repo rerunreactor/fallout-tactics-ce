@@ -1355,8 +1355,6 @@ void HarvestRosterFromScene() {
     g.camp.reputation += g.scenep->Script().Reputation();
     for (const auto& kv : g.scenep->Script().CVars()) {
         g.camp.SetVar(kv.first, kv.second);
-        // campaign.txt's recruit and quartermaster rows are gated by a mission
-        // tag; a completed mission opens its own tag and its `a` variant.
     }
 }
 
@@ -1364,17 +1362,6 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
                           const std::vector<std::string>& extraSpawn);
 
 void CampaignLeaveMission();
-
-void ApplyMissionTags(const std::string& misPath) {
-    // `{ mission01 ; add ; ... }`: the tag is the mission's own base name.
-    std::string base = misPath;
-    const size_t sl = base.find_last_of('/');
-    if (sl != std::string::npos) base = base.substr(sl + 1);
-    const size_t dot = base.find_last_of('.');
-    if (dot != std::string::npos) base = base.substr(0, dot);
-    g.camp.ApplyTag(base);
-    g.camp.ApplyTag(base + "a");
-}
 
 // The bunker quartermaster.  `WQuarterMaster` has no body in the dumps -- only
 // `ActionQuarterMaster::Serialize @00689860` (a `Tagname` and three flags) and
@@ -1422,9 +1409,9 @@ FirstIssue PlanFirstIssue(std::map<std::string, int32_t>* stock, bool wantWeapon
     return out;
 }
 
-void CampaignQuartermaster() {
+void CampaignQuartermaster(std::map<std::string, int32_t>* stock) {
     auto take = [&](const std::string& want, int32_t n) -> std::string {
-        return QmTake(&g.camp.stock, want, n);
+        return QmTake(stock, want, n);
     };
     int issued = 0;
     for (RosterMember& m : g.camp.roster) {
@@ -1459,6 +1446,13 @@ void CampaignQuartermaster() {
     g.camUi->SetStatus("quartermaster: issued equipment to " + std::to_string(issued) +
                        " unarmed squad members");
     std::printf("campaign: quartermaster issued to %d members\n", issued);
+}
+
+// PORT ADDITION: the bunker's stock opens only after the first mission, so the
+// starting squad is armed from the same rows without taking anything from it.
+void IssueStartingGear() {
+    std::map<std::string, int32_t> kit = g.camp.TaggedStock("mission01");
+    CampaignQuartermaster(&kit);
 }
 
 // ===========================================================================
@@ -1568,10 +1562,10 @@ void BuildCustomList(bool campaigns) {
                 found.size());
 }
 
-// The briefing.  The body is the mission's OWN locale table under
-// `MISSION_BRIEF` -- every shipped `locale/missions/<mission>/*_Speech.txt`
-// defines it, and the capture's Barnaky text is `mission01`'s verbatim.
-bool OpenBriefing(const std::string& misPath, int32_t core) {
+// The briefing.  The body comes from the mission's OWN locale table
+// (`Locale::MissionBriefing`), and the capture's Barnaky text is `mission01`'s
+// verbatim.
+void OpenBriefing(const std::string& misPath, int32_t core) {
     BriefingData b;
     b.debrief = false;
     b.misPath = misPath;
@@ -1584,8 +1578,7 @@ bool OpenBriefing(const std::string& misPath, int32_t core) {
     b.missionKey = base;
     if (g.ui.Ready()) {
         g.ui.LoadMissionStrings(misPath);
-        b.brief = g.ui.Strings().Get("MISSION_BRIEF");
-        if (b.brief == "MISSION_BRIEF") b.brief.clear();
+        b.brief = g.ui.MissionBriefing(misPath);
         // The MAP tab: the mission's own `M##_MiniMap_*` annotations, which is
         // the only map text the shipped locale carries.
         int32_t num = 0;
@@ -1608,7 +1601,16 @@ bool OpenBriefing(const std::string& misPath, int32_t core) {
     g.camScreen = CampaignScreen::Briefing;
     g.camUi->SetStatus("");
     std::printf("campaign: briefing for %s (%zu chars)\n", misPath.c_str(), b.brief.size());
-    return true;
+}
+
+// The same page opened by a script while a map is up: DONE goes back to the map
+// instead of starting the mission.
+void ShowNewBriefing(const std::string& misPath, int32_t core) {
+    OpenBriefing(misPath, core);
+    g.camUi->m_brief.debrief = true;
+    g.camReturn = CampaignScreen::None;
+    // The page read the other mission's texts; the map needs its own back.
+    if (g.ui.Ready()) g.ui.LoadMissionStrings(CampaignAssetPath(g.camMission));
 }
 
 void CampaignBoot(const std::string& assetsDir) {
@@ -1632,9 +1634,8 @@ void CampaignNewGame() {
     std::string err;
     g.camp.New(g.assetsDir, &err);
     // `cores = { "...mission01.mis;...;visited;false" }` -- mission01 is the
-    // only location the campaign starts with, and bunker01 is where its own
-    // `Set Mission State` sends you (mission01.mis's trigger sets
-    // `mission_name_B01` to Visited).
+    // only location the campaign starts with. Its script shows bunker01, and
+    // the bunkers' scripts open the missions after it.
     // MILESTONE 16: arm the starting squad.
     //
     // Every shipped recruit `.ent` -- `entities/recruits/hm01.ent` and its
@@ -1647,8 +1648,7 @@ void CampaignNewGame() {
     // expected to start with its squad kitted.  So a New Game issues from that
     // stock before the first mission instead of walking into Brahmin Wood
     // unarmed.
-    CampaignQuartermaster();
-    g.camp.SetMissionState("mission_name_01", MissionState::UnCovered);
+    IssueStartingGear();
     g.camp.RevealFog(g.camp.posX, g.camp.posY);
     g.camScreen = CampaignScreen::WorldMap;
     g.camUi->SetStatus("New campaign. Travel to a location and click it to enter.");
@@ -1690,10 +1690,9 @@ void CampaignNewGame() {
 // them in before the first mission (section 57); a mission started directly had
 // nothing equivalent.
 //
-// So `--issue` runs the SAME `PlanFirstIssue` against a fresh campaign's stock
-// -- `tables/campaign.txt`'s 232 `quarterMaster = { tag ; count ; path }` rows
-// with the `mission00` and `mission01` tags applied, which is exactly what the
-// bunker has in stock at the start of a new game -- and puts the weapon in
+// So `--issue` runs the SAME `PlanFirstIssue` against the `mission01` rows of
+// `tables/campaign.txt`'s `quarterMaster = { tag ; count ; path }`, as a new
+// campaign does for its starting squad, and puts the weapon in
 // HAND ONE, so the game bar's left `WIIHand` panel shows it.  It is on by
 // default with `--campaign-start` and off with `--no-issue`.
 void IssueStartingEquipment() {
@@ -1706,6 +1705,7 @@ void IssueStartingEquipment() {
         std::fprintf(stderr, "issue: %s (squad stays unarmed)\n", err.c_str());
         return;
     }
+    std::map<std::string, int32_t> kit = fresh.TaggedStock("mission01");
     int issued = 0;
     for (int32_t idx : squad) {
         if (idx < 0 || static_cast<size_t>(idx) >= g.scenep->Entities().size()) continue;
@@ -1718,7 +1718,7 @@ void IssueStartingEquipment() {
             haveAmmo |= it.cls == "Ammo";
         }
         const FirstIssue plan =
-            PlanFirstIssue(&fresh.stock, needWeapon, !e.armour.valid, !haveAmmo);
+            PlanFirstIssue(&kit, needWeapon, !e.armour.valid, !haveAmmo);
         std::string why;
         if (!plan.hand1.empty() && g.scenep->GiveItemByPath(idx, plan.hand1, 0, 1, &why)) {
             ++issued;
@@ -1867,7 +1867,6 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
         g.ui.LoadMissionStrings(full);
     }
     PaintLoadingScreen(misPath, 1.0f);
-    ApplyMissionTags(misPath);
     MissionStarted();
     std::printf("campaign: entered %s (squad %zu)\n", misPath.c_str(), opt.squad.size());
     // MILESTONE 15: the scene stats, which until now only the command-line
@@ -1958,13 +1957,35 @@ void CampaignLeaveMission() {
     std::printf("campaign: left mission, reputation %d\n", g.camp.reputation);
 }
 
-// `ActionSetMissionState`'s effect, drained out of the trigger engine's log
-// each frame: the script layer records the request and the campaign applies it.
-void DrainMissionStateRequests() {
-    for (const auto& r : g.scenep->Script().MissionStateRequests()) {
-        g.camp.SetMissionState(r.first, static_cast<MissionState>(r.second));
+// The script layer records what it asks of the campaign, and the campaign
+// applies it here each frame.
+void DrainCampaignRequests() {
+    MissionScript& script = g.scenep->Script();
+    if (script.CampaignRequests().empty()) return;
+    std::vector<int32_t> opened;
+    for (const CampaignRequest& r : script.CampaignRequests()) {
+        switch (r.kind) {
+            case CampaignRequest::SetMissionState:
+                g.camp.SetMissionState(r.name, static_cast<MissionState>(r.state));
+                break;
+            case CampaignRequest::OpenMission:
+                if (g.camp.OpenMission(r.name)) opened.push_back(g.camp.FindCore(r.name));
+                break;
+            case CampaignRequest::CompleteMission: g.camp.CompleteMission(r.name); break;
+            case CampaignRequest::RecruitTag: g.camp.ApplyRecruitTag(r.name); break;
+            case CampaignRequest::StockTag: g.camp.ApplyStockTag(r.name); break;
+        }
     }
-    g.scenep->Script().ClearMissionStateRequests();
+    script.ClearCampaignRequests();
+    // `CleanupPendingEntityLists @00477510` opens the Pip-Boy on the first
+    // briefing whose mission isn't complete. A page is only shown for a mission
+    // that wasn't known before, since a bunker's triggers fire on every visit.
+    for (int32_t core : opened) {
+        const CoreMission& m = g.camp.cores[static_cast<size_t>(core)];
+        if (g.camp.MissionCompleted(m.nameKey)) continue;
+        ShowNewBriefing(m.misPath, core);
+        break;
+    }
 }
 
 
@@ -2334,7 +2355,7 @@ void CampaignClick(int32_t x, int32_t y) {
                     m.hp = p->hp;
                     m.maxHp = p->maxHp;
                     g.camp.roster.insert(g.camp.roster.begin(), m);
-                    CampaignQuartermaster();
+                    IssueStartingGear();
                     g.camScreen = CampaignScreen::WorldMap;
                     g.camUi->SetStatus(p->name +
                                        " joins the squad. Travel to a location and click it.");
@@ -2414,7 +2435,7 @@ void CampaignClick(int32_t x, int32_t y) {
             if (cmd == CampaignUi::kCmdWorldMap) {
                 g.camScreen = CampaignScreen::WorldMap;
             } else if (cmd == CampaignUi::kCmdQuartermaster) {
-                CampaignQuartermaster();
+                CampaignQuartermaster(&g.camp.stock);
             } else if (cmd == CampaignUi::kCmdSaveGame) {
                 RefreshSaveSlots();
                 g.camReturn = CampaignScreen::Recruit;
@@ -2665,8 +2686,9 @@ void RunCamScript() {
             }
             for (size_t k = 0; k < g.camp.cores.size(); ++k) {
                 if (g.camp.cores[k].state == MissionState::Covered) continue;
-                std::printf("STATE core %zu %s %d\n", k, g.camp.cores[k].nameKey.c_str(),
-                            static_cast<int>(g.camp.cores[k].state));
+                std::printf("STATE core %zu %s %d%s\n", k, g.camp.cores[k].nameKey.c_str(),
+                            static_cast<int>(g.camp.cores[k].state),
+                            g.camp.MissionCompleted(g.camp.cores[k].nameKey) ? " complete" : "");
             }
             std::printf("STATE pool %zu stock %zu\n", g.camp.pool.size(), g.camp.stock.size());
             if (g.scenep != nullptr && !g.camMission.empty()) {
@@ -2691,6 +2713,13 @@ void RunCamScript() {
             g.camp.encountersEnabled = arg != "off";
             std::printf("campaign: random encounters %s\n",
                         g.camp.encountersEnabled ? "on" : "off");
+        } else if (verb == "var") {
+            // Sets a campaign variable, as a mission's script does on its way
+            // out: the bunkers' scripts read them on the next visit.
+            const size_t eq = arg.find('=');
+            const std::string name = arg.substr(0, eq);
+            g.camp.SetVar(name, eq == std::string::npos ? "TRUE" : arg.substr(eq + 1));
+            std::printf("campaign: %s = %s\n", name.c_str(), g.camp.Var(name).c_str());
         } else if (verb == "pip") {
             // MILESTONE 20: pick a Pip-Boy tab (0..4) on the briefing page.
             g.camUi->m_pipTab = std::max(0, std::min(4, std::atoi(arg.c_str())));
@@ -2726,7 +2755,7 @@ void RunCamScript() {
             OpenBriefing(arg.empty() ? std::string("campaigns/missions/core/mission01.mis") : arg,
                          g.camp.FindCore(arg));
         } else if (verb == "quartermaster") {
-            CampaignQuartermaster();
+            CampaignQuartermaster(&g.camp.stock);
         } else if (verb == "enter") {
             const int32_t core = arg.empty()
                                      ? g.camp.CoreAtPixel(static_cast<int32_t>(g.camp.posX),
@@ -3240,7 +3269,7 @@ void Tick() {
     // `ActionSetMissionState`'s queued requests, and `ActionEndMission`'s
     // `Exit to = "World Map"`, which `ExitMissionToWorldMap @006a2410` acts on.
     if (g.campaignMode && !g.camMission.empty()) {
-        DrainMissionStateRequests();
+        DrainCampaignRequests();
         if (g.scenep->Script().Ended() != MissionEnd::None) {
             CampaignLeaveMission();
         }
@@ -4738,6 +4767,8 @@ static int RunGame(int argc, char** argv) {
             for (size_t i = 0; i < g.camp.file.prefabs.size(); ++i) {
                 std::printf("  prefab %zu  %s\n", i, g.camp.file.prefabs[i].c_str());
             }
+            g.camp.ApplyRecruitTag("mission01");
+            g.camp.ApplyStockTag("mission01");
             std::printf("\nstarting squad (tag mission00) and pool (tag mission01):\n");
             for (const RosterMember& m : g.camp.roster) {
                 std::printf("  squad %s\n", m.entPath.c_str());

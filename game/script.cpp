@@ -960,6 +960,7 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
     if (k == "Mission Complete") {
         m_missionComplete = true;
         m_missionCompleteKey = a.Str("Complete Mission");
+        m_campaign.push_back({CampaignRequest::CompleteMission, m_missionCompleteKey, 0});
         Logf("mission complete: %s", m_missionCompleteKey.c_str());
         return;
     }
@@ -1131,8 +1132,26 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
         // states the enum at `+0xf` takes: 0 Covered, 1 UnCovered, 2 Visited.
         const std::string st = a.Str("State");
         const int32_t v = st == "UnCovered" ? 1 : (st == "Visited" ? 2 : 0);
-        m_missionState.emplace_back(a.Str("Set Mission"), v);
+        m_campaign.push_back({CampaignRequest::SetMissionState, a.Str("Set Mission"), v});
         Logf("mission '%s' state -> %s", a.Str("Set Mission").c_str(), st.c_str());
+        return;
+    }
+    if (k == "Open Mission") {
+        // `ActionOpenMission::Vtable15 @0068a210`.
+        m_campaign.push_back({CampaignRequest::OpenMission, a.Str("Open Mission"), 0});
+        Logf("open mission: %s", a.Str("Open Mission").c_str());
+        return;
+    }
+    if (k == "Modify RecruitPool list") {
+        // `ActionRecruitPool::Vtable15 @00689390`.
+        m_campaign.push_back({CampaignRequest::RecruitTag, a.Str("Tagname"), 0});
+        Logf("recruit pool: tag %s", a.Str("Tagname").c_str());
+        return;
+    }
+    if (k == "Add items to QuarterMaster list") {
+        // `ActionQuarterMaster::Vtable15 @00689730`.
+        m_campaign.push_back({CampaignRequest::StockTag, a.Str("Tagname"), 0});
+        Logf("quartermaster: tag %s", a.Str("Tagname").c_str());
         return;
     }
     if (k == "Play Bink Movie") {
