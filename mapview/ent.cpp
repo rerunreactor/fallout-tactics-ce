@@ -120,10 +120,10 @@ bool PathIndex::Find(const std::string& name, std::string* out) const {
 //     [v < 2] u32 n2; string[n2]                        -- read and discarded
 //     u16     slotCount                                             l.1726
 //     [v > 2] u16 liveCount            -- progress-bar denominator  l.1748-1749
-//     u16     worldEntityCount                                      l.1751
+//     u16     firstFree                -- the first empty slot       l.1751
 //     for i = 1 .. slotCount-1:                                     l.1753-1781
-//         u16 idA          -> EntityTable[i]+4                      l.1768
-//         u16 idB          -> EntityTable[i]+6                      l.1769
+//         u16 idA          -> EntityTable[i]+4, the next empty slot l.1768
+//         u16 idB          -> EntityTable[i]+6, sequence number     l.1769
 //         <one entity record>                                       l.1770
 //
 // `ReadAndConstructRegisteredClassFromStream` (l.1770) is not in the supplied
@@ -173,7 +173,7 @@ bool EntityFile::Read(Reader& stream, std::string* errorOut) {
     if (version > 2) {
         liveCount = static_cast<uint16_t>(stream.I16());
     }
-    worldEntityCount = static_cast<uint16_t>(stream.I16());
+    firstFree = static_cast<uint16_t>(stream.I16());
     if (stream.Failed()) {
         *errorOut = "truncated <entity_file> slot header";
         return false;
@@ -268,6 +268,38 @@ bool EntityFile::Read(Reader& stream, std::string* errorOut) {
     return true;
 }
 
+int32_t EntityFile::TakeSlot(uint16_t classIndex) {
+    if (firstFree == 0 || firstFree > slots.size()) {
+        // Twice the size, or 1000 rows if that's more, slot 0 included.
+        const size_t was = slots.size() + 1;
+        const size_t now = std::min<size_t>(std::max<size_t>(was * 2, 1000), 0xffff);
+        if (now <= was) return 0;
+        slots.resize(now - 1);
+        firstFree = 0;
+        for (size_t i = now; i-- > was;) {
+            slots[i - 1].idA = firstFree;
+            firstFree = static_cast<uint16_t>(i);
+        }
+        slotCount = static_cast<uint16_t>(now);
+    }
+    const int32_t slot = firstFree;
+    EntitySlot& row = slots[static_cast<size_t>(slot) - 1];
+    firstFree = row.idA;
+    row.idA = 0;
+    row.classIndex = classIndex;
+    return slot;
+}
+
+void EntityFile::FreeSlot(int32_t slot) {
+    if (slot <= 0 || static_cast<size_t>(slot) > slots.size()) return;
+    EntitySlot& row = slots[static_cast<size_t>(slot) - 1];
+    if (row.classIndex == 0xffff) return;
+    row.classIndex = 0xffff;
+    ++row.idB;
+    row.idA = firstFree;
+    firstFree = static_cast<uint16_t>(slot);
+}
+
 void EntityFile::Write(std::vector<uint8_t>* out) const {
     auto u16 = [&](uint16_t v) {
         out->push_back(static_cast<uint8_t>(v & 0xFF));
@@ -288,7 +320,7 @@ void EntityFile::Write(std::vector<uint8_t>* out) const {
     }
     u16(slotCount);
     if (version > 2) u16(liveCount);
-    u16(worldEntityCount);
+    u16(firstFree);
 
     size_t next = 0;
     for (size_t i = 0; i < slots.size(); ++i) {

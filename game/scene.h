@@ -364,6 +364,9 @@ struct LiveEntity {
         // pack has neither and is re-read from its own `.ent` on equip.
         WeaponDef weapon;
         ArmourDef armour;
+        // The world's record the item was read from, which a save copies its
+        // other properties from; -1 for an item made during play.
+        int32_t record = -1;
     };
     std::vector<InvItem> inventory;
 
@@ -593,6 +596,9 @@ struct SceneOptions {
     // original does: `World::Load` re-reads the map and then
     // `World::LoadWorldSections` overwrites the entities from the stream.
     const std::vector<uint8_t>* saveWorld = nullptr;
+    // Whether that save says what everyone carries.  Older ones of this port
+    // keep the map's packs, where an empty one means the `.ent`'s.
+    bool savedPacks = false;
 };
 
 struct RenderStats {
@@ -1297,6 +1303,7 @@ public:
     }
     // Indices of the entities --squad placed, in roster order.
     const std::vector<int32_t>& Squad() const { return m_squad; }
+    void SetSquad(std::vector<int32_t> squad) { m_squad = std::move(squad); }
     // The SpawnPoint's player slot -- the player-controlled side.
     int32_t SpawnPlayer() const { return m_spawnPlayer; }
     // Whether the last OrderMove reached the cell it was asked for, and how
@@ -1444,6 +1451,8 @@ private:
     // whether Hit the Deck halves the damage.
     void ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int32_t critFlags,
                   float areaMult = 1.0f, bool blast = false);
+    void WornToPack(LiveEntity& e);
+    void StripBody(LiveEntity& e);
     void KillEntity(LiveEntity& e, const std::string& damageType, int32_t damage, int32_t hits);
     // A kill counts for the killer, for the two players' tally, and as
     // experience for a human player's squad.

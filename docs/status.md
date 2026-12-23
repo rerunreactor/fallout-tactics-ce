@@ -113,7 +113,7 @@ It was checked against the code. In the source, every approximation is labelled 
 
 - `fotgame` reads and writes the original's `.sav` container, header and campaign block.
 - Saves written by the original load in `fotgame`.
-- A mission save keeps how far the mission's script has got: the triggers left and the actions under way, variables, timers, objectives, kills, and how the sides regard each other. It also keeps what play has changed about doors, containers, switches and other objects. The script's parts are read and written in the original's layout, which hasn't been tried with a mission saved by the original.
+- A mission save keeps how far the mission's script has got: the triggers left and the actions under way, variables, timers, objectives, kills, and how the sides regard each other. It also keeps what play has changed about doors, containers, switches and other objects, and what everyone wears and carries, containers and bodies included. The items are in the entities' own records, as the original has them. The script's parts are read and written in the original's layout, which hasn't been tried with a mission saved by the original.
 - Mission worlds are written in the original's layout. A shipped save's mission world re-emits byte for byte.
 - Loading a save made during a mission, from the title menu or the in-mission menu, goes back into that mission.
 
@@ -262,10 +262,9 @@ Our writer differs from the original's in these ways:
 - **Mission script state** in saves made before `fotgame` kept it isn't there to restore, so the script restarts from the map's initial state.
 - **A few script results** the original's `<world>` has no place for are in the block with the roster: the mission's experience and reputation, whether it's complete, the debrief's lines and the death text.
 - **Ambient sounds** start afresh after a load, where the original saves how each was playing.
-- **What's in containers and on corpses** comes back as the map has it, so what was taken is there again. Everything else about an entity that play or the script changes is saved: where it stands, an actor's hit points, action points, hands and armour, its player and what it says when clicked, who rides in each vehicle and the rounds left in its gun, and whether a door or container is open or locked and a switch, console, alarm, trap, light or gun turret is on or broken.
 - **Things on the move** are saved as having arrived: a door that was opening is open.
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
-- **The backpack, the squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
+- **The squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
 - **World-state fields** in `<sgd>` are written as zeros, apart from the clocks and the tick count.
 - **The movie queue** is written empty.
 

@@ -1345,15 +1345,24 @@ void ApplyRosterToScene() {
 }
 
 // A restored mission brings the squad back out of its world save, with their
-// positions, hands and armour.  That save keeps only each actor's current hit
-// and action points (`Scene::WriteWorldSave`), so each member's experience,
-// and the levels it bought, comes back from the roster, as at a mission's
-// start, and so does the backpack.  The roster was harvested from the scene
-// when the save was made.  The hit points the member had then stand: the
-// grant raises them with each level, and the loader caps them at the
-// unlevelled maximum.
+// positions and what they wear and carry.  That save keeps only each actor's
+// current hit and action points (`Scene::WriteWorldSave`), so each member's
+// experience, and the levels it bought, comes back from the roster, as at a
+// mission's start, and so does the pack of a save older than version 8.  The
+// roster was harvested from the scene when the save was made.  The hit points
+// the member had then stand: the grant raises them with each level, and the
+// loader caps them at the unlevelled maximum.
 void ApplyRosterToRestoredSquad() {
     std::vector<LiveEntity>& ents = g.scenep->EntitiesMut();
+    // The world has the squad in the order of its entities, the roster in the
+    // order it was deployed.
+    std::vector<int32_t> squad = g.scenep->Squad();
+    std::stable_sort(squad.begin(), squad.end(), [&](int32_t a, int32_t b) {
+        const RosterMember* ma = RosterMemberFor(ents[static_cast<size_t>(a)]);
+        const RosterMember* mb = RosterMemberFor(ents[static_cast<size_t>(b)]);
+        return ma != nullptr && (mb == nullptr || ma < mb);
+    });
+    g.scenep->SetSquad(std::move(squad));
     for (const int32_t idx : g.scenep->Squad()) {
         LiveEntity& e = ents[static_cast<size_t>(idx)];
         const RosterMember* m = RosterMemberFor(e);
@@ -1365,6 +1374,8 @@ void ApplyRosterToRestoredSquad() {
         e.level = game::LevelForExperience(e.attr.experience);
         BringChems(*m, idx);
         if (!e.dead && m->hp > 0) e.hp = std::min(m->hp, e.maxHp);
+        if (g.camp.packsSaved) continue;
+        e.inventory.clear();
         std::string why;
         for (const RosterItem& it : m->inventory) {
             g.scenep->GiveItemByPath(idx, it.entPath, -1, it.count, &why, it.tagName);
@@ -1957,6 +1968,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     saveWorld.swap(g.pendingSaveWorld);
     if (restoring) {
         opt.saveWorld = &saveWorld;
+        opt.savedPacks = g.camp.packsSaved;
     } else {
         opt.squad = g.camp.DeployedPaths();
         opt.campaignStart = true;
@@ -2875,6 +2887,25 @@ void RunCamScript() {
                                 e.className.c_str(), e.world[0], e.world[2], e.playerIndex,
                                 e.action.c_str(), e.isLocked ? " locked" : "",
                                 e.activeState ? " on" : "", e.broken ? " broken" : "");
+                }
+                for (size_t k = 0; k < es.size(); ++k) {
+                    const LiveEntity& e = es[k];
+                    if (!e.isActor && !e.isContainer) continue;
+                    std::string line;
+                    for (int h = 0; h < 2; ++h) {
+                        if (!e.Hand(h).valid || e.HandUnarmed(h)) continue;
+                        line += " hand" + std::to_string(h + 1) + "=" + e.Hand(h).path + ":" +
+                                std::to_string(e.HandAmmo(h));
+                    }
+                    if (!e.armour.path.empty()) line += " armour=" + e.armour.path;
+                    for (const LiveEntity::InvItem& it : e.inventory) {
+                        line += " " + it.entPath + "x" + std::to_string(it.count);
+                        if (it.usesLeft > 0) line += "/" + std::to_string(it.usesLeft);
+                        if (!it.tagName.empty()) line += "(" + it.tagName + ")";
+                    }
+                    if (line.empty()) continue;
+                    std::printf("STATE carries %zu%s%s\n", k, e.dead ? " dead" : "",
+                                line.c_str());
                 }
             }
         } else if (verb == "encounters") {
