@@ -319,6 +319,9 @@ public:
     std::map<std::string, std::string> vars;   // the campaign VarTable
 
     std::string currentMission;           // "" on the world map
+    // Whether the world of `missionBlob` says what everyone carries, the squad
+    // included.
+    bool packsSaved = true;
     // What the running mission's script knows, as a save carries it.
     MissionExtra mission;
     int32_t reputation = 0;

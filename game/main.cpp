@@ -1345,13 +1345,13 @@ void ApplyRosterToScene() {
 }
 
 // A restored mission brings the squad back out of its world save, with their
-// positions, hands and armour.  That save keeps only each actor's current hit
-// and action points (`Scene::WriteWorldSave`), so each member's experience,
-// and the levels it bought, comes back from the roster, as at a mission's
-// start, and so does the backpack.  The roster was harvested from the scene
-// when the save was made.  The hit points the member had then stand: the
-// grant raises them with each level, and the loader caps them at the
-// unlevelled maximum.
+// positions and what they wear and carry.  That save keeps only each actor's
+// current hit and action points (`Scene::WriteWorldSave`), so each member's
+// experience, and the levels it bought, comes back from the roster, as at a
+// mission's start, and so does the pack of a save older than version 8.  The
+// roster was harvested from the scene when the save was made.  The hit points
+// the member had then stand: the grant raises them with each level, and the
+// loader caps them at the unlevelled maximum.
 void ApplyRosterToRestoredSquad() {
     std::vector<LiveEntity>& ents = g.scenep->EntitiesMut();
     // The world has the squad in the order of its entities, the roster in the
@@ -1374,6 +1374,8 @@ void ApplyRosterToRestoredSquad() {
         e.level = game::LevelForExperience(e.attr.experience);
         BringChems(*m, idx);
         if (!e.dead && m->hp > 0) e.hp = std::min(m->hp, e.maxHp);
+        if (g.camp.packsSaved) continue;
+        e.inventory.clear();
         std::string why;
         for (const RosterItem& it : m->inventory) {
             g.scenep->GiveItemByPath(idx, it.entPath, -1, it.count, &why, it.tagName);
@@ -1966,6 +1968,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     saveWorld.swap(g.pendingSaveWorld);
     if (restoring) {
         opt.saveWorld = &saveWorld;
+        opt.savedPacks = g.camp.packsSaved;
     } else {
         opt.squad = g.camp.DeployedPaths();
         opt.campaignStart = true;
