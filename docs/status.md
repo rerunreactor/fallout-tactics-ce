@@ -62,6 +62,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
 - Looting works for containers, corpses and items on the ground, with the original's reach and weight rules and loot window.
+- Food, drink and chems work: a double click on one in the inventory takes it. Healing rolls in the item's range, raised by the healing rate. A chem runs through its stages, each with its own changes to stats and hit points, with stats kept within the race's limits, and may end in withdrawal for someone who got addicted. Too much is an overdose, which can kill. Robots can't take any. What is at work in a squad member travels with them from map to map and is saved.
 
 ### Mission scripting
 
@@ -204,7 +205,8 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 - **Layouts.** Many are measured from reference footage of the original: the minimap's zoom levels, the hit-point bar colours, the end-turn panel, the menu and skilldex positions, and tooltips.
 - **Options.** The in-mission Options page shows only the four volume settings.
 - **Inventory.** These are missing:
-  - using an item from the pack, such as a stimpak;
+  - using a book or a first aid kit from the pack;
+  - using an item from the pack on someone else, or one held in a hand;
   - dropping an item on the ground, or giving it by dropping it on a squad member's tab;
   - the prompt for how many of a stack to move (whole stacks move);
   - ammunition's damage and penetration in its description.
@@ -215,6 +217,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 
 | Rule | What we do | Why |
 |---|---|---|
+| Chems on the road | The time spent travelling counts towards each chem's stages. Stages that end on the way take effect one after another once the next map starts. | How the original carries a chem at work from one map to the next isn't traced. |
 | How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
 | What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
 | Campaign clock | One game minute per world-map pixel travelled. | Nothing found reads the original's campaign clock. |
@@ -250,7 +253,7 @@ Our writer differs from the original's in these ways:
   - what was taken from containers and corpses, and items picked up from the ground;
   - the mission's player kills, reputation and changed relations between sides, which live in the script state.
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
-- **The backpack and the squad's experience** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores both to the squad, and the levels follow from the experience.
+- **The backpack, the squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
 - **World-state fields** in `<sgd>` are written as zeros, apart from the clocks and the tick count.
 - **The world-map fog** is written as all zeros.
 - **The movie queue** is written empty.
@@ -273,6 +276,8 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
 | Thrown items landing | A thrown knife, spear, rock, dart or chakram stays in the hand. In the original it leaves the hand as it's thrown, the hand takes another from the pack, and the item lands where it hits (`CombatFX::Vtable467@00597860`). The port can't put an item on the ground yet. |
+| Radiation and poison | The points that food, drink and chems add or take away are counted and saved, but nothing else adds any and they do no harm yet (`Actor::ApplyPoisonDamage@0057c000`). |
+| The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from the ten under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
 | Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
 | Random encounter forces | The roll and its spawn list are computed, but the rolled force isn't placed on the encounter map. |

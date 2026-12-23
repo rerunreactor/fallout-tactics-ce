@@ -937,7 +937,14 @@ EncounterRoll CampaignState::Step(double deltaMs) {
     // the dumps reads it, so the mapping from travel to the clock is this
     // port's: one in-game minute per world-map pixel, which puts a bunker-to-
     // mission leg at a few hours and the whole map at a few days.
-    timeMs += static_cast<int64_t>(stepLen * 60000.0);
+    const int64_t stepMs = static_cast<int64_t>(stepLen * 60000.0);
+    timeMs += stepMs;
+    // RECONSTRUCTION: chems go on working on the road. How the original carries
+    // an attached `Consumable` from one map to the next isn't traced.
+    for (RosterMember& m : roster) {
+        for (ChemEffect& c : m.chems) c.nextMs -= stepMs;
+        m.overdosePoints = std::max(0, m.overdosePoints - static_cast<int32_t>(stepMs / 5000));
+    }
     RevealFog(posX, posY);
     if (std::fabs(destX - posX) < stepLen && std::fabs(destY - posY) < stepLen) {
         travelling = false;

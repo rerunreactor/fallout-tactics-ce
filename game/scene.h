@@ -31,6 +31,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -345,6 +346,15 @@ struct LiveEntity {
         ArmourDef armour;
     };
     std::vector<InvItem> inventory;
+
+    // What this actor has eaten, drunk or taken, while it still works.
+    std::vector<ChemEffect> chems;
+    // The sum of the temporary changes to the seven stats, and the part of it
+    // that the race's limits let through.
+    int32_t tempStats[kStatCount] = {0};
+    int32_t tempApplied[kStatCount] = {0};
+    int32_t radPoints = 0, poisonPoints = 0, overdosePoints = 0;
+    int64_t nextOverdoseMs = 0;
 
     // --- MILESTONE 17: looting -------------------------------------------
     // `Container` (`Container::Container @005ab1e0`), whose `.ent` properties
@@ -745,6 +755,11 @@ public:
     // unavoidable -- Armour only into the armour slot, Weapons only into a
     // hand -- and it is a RECONSTRUCTION, labelled at the point of use.
     bool MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyNot);
+    // Eats, drinks or takes the pack's item `index`.
+    bool UseItem(int32_t entity, int32_t index, std::string* whyNot);
+    // Puts back the effects a squad member brought along, with `nextMs` counted
+    // from now.
+    void RestoreChems(int32_t entity, const std::vector<ChemEffect>& chems);
     // MILESTONE 12: issue one item, by `.ent` path, into `slot` (0 hand1,
     // 1 hand2, 2 armour, -1 the pack).  This is what the bunker's
     // quartermaster does; `WBarterTable::PrepareBarterTransactionData
@@ -1054,6 +1069,18 @@ public:
     int32_t NearestSelected(int32_t target) const;
     // One use of a `SkillConsumable`; `log_itemUsedUp`.
     void ConsumeHelper(LiveEntity& a, int32_t index);
+    // Food, drink and chems (scene.cpp, `Consumable::MaybeUseEntity`).
+    const ConsumableDef* Consumable(const std::string& entPath);
+    void ChangeStats(LiveEntity& e, const Attributes& delta, float multiplier, int sign,
+                     bool temporary, bool log = true);
+    bool StartChemStage(LiveEntity& e, ChemEffect* c, const ConsumableDef& d,
+                        int32_t from);
+    void AddOverdosePoints(LiveEntity& e, int32_t points);
+    void ThinkChems(LiveEntity& e);
+    bool Overdosed(const LiveEntity& e) const {
+        return e.attr.endurance * 15 + 50 < e.overdosePoints;
+    }
+    std::map<std::string, ConsumableDef> m_consumables;
     // A test hook, for the healing skills: set an actor's hit points.
     bool SetHitPoints(int32_t index, int32_t hp);
 
@@ -1172,6 +1199,15 @@ public:
     int64_t NowMs() const { return m_nowMs; }
     int64_t Ticks() const { return m_ticks; }
     int64_t GameTimeMs() const { return m_gameTimeMs; }
+    void AdvanceGameTime(int64_t ms) { m_gameTimeMs += ms; }   // for tests
+    // How an item's Display Name reads to the player.  The string tables belong
+    // to the UI, so it says; without one the Display Name stands.
+    void SetItemNames(std::function<std::string(const std::string&)> f) {
+        m_itemNames = std::move(f);
+    }
+    std::string ItemName(const std::string& displayName) const {
+        return m_itemNames ? m_itemNames(displayName) : displayName;
+    }
     const std::string& Info() const { return m_info; }
     // The world position the map's SpawnPoint stands on, and its player slot.
     bool SpawnPoint(int32_t out[3]) const {
@@ -1370,6 +1406,14 @@ private:
     };
     std::vector<std::string> m_raceNames, m_punchEnts, m_kickEnts;
     std::vector<UnarmedRow> m_punchTable, m_kickTable;
+    // `statbase_<Race>`: the lowest and highest of each of the seven stats.
+    struct StatLimits {
+        int32_t lo[kStatCount], hi[kStatCount];
+    };
+    std::function<std::string(const std::string&)> m_itemNames;
+    std::map<std::string, StatLimits> m_statLimits;
+    const StatLimits* StatLimitsFor(const LiveEntity& e) const;
+    int32_t RaceIndexOf(const std::string& race) const;
     bool LoadRaceTables();
     std::string UnarmedEntityFor(const std::string& race, const Attributes& a, int32_t level,
                                  bool kick) const;
