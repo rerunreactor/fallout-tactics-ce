@@ -580,6 +580,18 @@ void MissionScript::StepRelations(int64_t gameTimeMs) {
     }
 }
 
+bool MissionScript::StartedHostile(int32_t player, int32_t towards) const {
+    const int32_t a = TeamOf(player), b = TeamOf(towards);
+    return a >= 0 && b >= 0 && a < 9 && b < 9 && m_align[a][b] < 0;
+}
+
+// `Actor::AddToReputation @0056cea0`, on the squad's first member; see the
+// `Reputation` quantity.
+void MissionScript::AddReputation(int32_t amount) {
+    m_reputation += amount;
+    Logf("reputation %+d (total %d)", amount, m_reputation);
+}
+
 void MissionScript::SetAlignment(int32_t a, int32_t b, int8_t v) {
     if (a < 0 || b < 0 || a >= 9 || b >= 9 || a == b) return;
     // ActionSetTeamAlignment::Vtable15 @006833b0
@@ -986,8 +998,7 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
         return;
     }
     if (k == "Add Reputation") {
-        m_reputation += a.Int("Reputation Amount", 0);
-        Logf("reputation %+d (total %d)", a.Int("Reputation Amount", 0), m_reputation);
+        AddReputation(a.Int("Reputation Amount", 0));
         return;
     }
     if (k == "Set Team Alignment Matrix") {
