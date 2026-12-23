@@ -805,13 +805,7 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
     // The status strip.
     c->Fill(0, vy1, W, H, st.windowFill);
     c->Fill(0, vy1, W, vy1 + 1, st.panelLight);
-    const int64_t totalMin = s.timeMs / 60000;
-    char clock[128];
-    std::snprintf(clock, sizeof(clock), "Day %lld  %02lld:%02lld",
-                  static_cast<long long>(totalMin / 1440 + 1),
-                  static_cast<long long>((totalMin / 60) % 24),
-                  static_cast<long long>(totalMin % 60));
-    st.medium.Draw(c, 12, vy1 + 8, clock, st.bosText);
+    st.medium.Draw(c, 12, vy1 + 8, FormatGameDate(s.timeMs), st.bosText);
     char where[192];
     std::snprintf(where, sizeof(where), "(%.0f, %.0f)   squad %d   level %d",
                   s.posX, s.posY, static_cast<int>(s.DeployedPaths().size()), s.SquadLevel());

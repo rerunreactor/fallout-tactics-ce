@@ -122,6 +122,7 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
         m_world.entityFileEnd = saved.entityFileEnd;
         m_world.entityClassCount = saved.entityClassCount;
         m_world.entityRecordCount = saved.entityRecordCount;
+        m_world.saveGameTimeMs = saved.saveGameTimeMs;
     }
     m_tileIndex = std::make_unique<PathIndex>(opt.tileDir, "tiles/", ".til");
     m_spriteIndex = std::make_unique<PathIndex>(opt.spriteDir, "sprites/", ".spr");
@@ -209,24 +210,26 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
 
     // 2. Lighting (mapview/main.cpp step 1d).
     m_scene.enabled = opt.lights;
-    m_scene.time = opt.haveTime ? WorldTime::FromHourMinute(opt.timeHour, opt.timeMinute)
-                                : WorldTime::FromMillis(0);
+    // The clock goes on from the campaign's, or from the save's.
+    m_gameTimeMs = m_world.saveGameTimeMs > 0 ? m_world.saveGameTimeMs : opt.clockMs;
+    if (opt.haveTime) {
+        // PORT ADDITION: `--time` moves it on to the next time it's that late.
+        constexpr int32_t kDaySeconds = 24 * 3600;
+        const WorldTime now = WorldTime::FromGameClock(m_gameTimeMs);
+        const int32_t wait = (opt.timeHour * 3600 + opt.timeMinute * 60) -
+                             (now.hour * 3600 + now.minute * 60 + now.second);
+        m_gameTimeMs += static_cast<int64_t>((wait + kDaySeconds) % kDaySeconds) * 1000 / 3 + 1;
+    }
     // The rig.  See scene.h on SceneOptions::lightBase and NOTES.md 25.13:
     // the clock is the shipped game's source; the map's own triple is the
     // editor's snapshot of it.
-    if (opt.lightBase == LightBase::kClock) {
-        float diff[3], amb[3];
-        ComputeTimeOfDayLighting(m_scene.time, diff, amb);
-        for (int k = 0; k < 3; ++k) {
-            m_scene.base[k] = amb[k];
-            m_scene.diffuse[k] = diff[k];
-        }
-    } else {
+    if (opt.lightBase != LightBase::kClock) {
         for (int k = 0; k < 3; ++k) {
             m_scene.base[k] = opt.lightBase == LightBase::kMap ? m_world.vec1[k] : 1.0f;
             m_scene.diffuse[k] = m_world.vec2[k];
         }
     }
+    FollowClock(true);
     for (const EntityInstance& e : m_world.entityFile.entities) {
         if (e.className != "Light" || !e.hasFrame) {
             continue;
@@ -418,6 +421,13 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
             m_info += "; script: " + serr;
         }
     }
+    // A few maps say what hour they start at, and the clock moves on to the
+    // next time it's that hour (`World::UpdateWorldTimeAndLighting@004f2c10`).
+    if (m_script.StartingHour() >= 0 && opt.saveWorld == nullptr && !opt.haveTime) {
+        const int32_t hours = (m_script.StartingHour() - m_scene.time.hour + 24) % 24;
+        m_gameTimeMs += hours * 3600000LL / 3;
+        FollowClock(true);
+    }
 
     // MILESTONE 11: the AI layer, which is more entities in the same slot
     // table -- BaseAI, Controller and the WayPoint chain -- plus
@@ -431,6 +441,36 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
         m_info += aib;
     }
     return true;
+}
+
+// `World::AdvanceWorldStateOneTick@004fc230` has the light follow the clock
+// every tick, by about 1.5% of its own brightness at a time
+// (`AdjustPositionAndOrientationFromNearbyPoints@004f24e0`).
+void Scene::FollowClock(bool atOnce) {
+    m_scene.time = WorldTime::FromGameClock(m_gameTimeMs);
+    if (m_opt.lightBase != LightBase::kClock) return;
+    float diffuse[3], ambient[3];
+    ComputeTimeOfDayLighting(m_scene.time, diffuse, ambient);
+    const auto follow = [atOnce](float* light, const float* target) {
+        float d[3], length = 0.0f, largest = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            d[k] = target[k] - light[k];
+            length += d[k] * d[k];
+            largest = std::max(largest, std::fabs(d[k]));
+        }
+        length = std::sqrt(length);
+        const float step = std::max(0.8f, (light[0] + light[1] + light[2]) * 1.5f) * 0.01f;
+        if (atOnce || length < step) {
+            // PORT ADDITION: a change too small to show waits until it isn't,
+            // because every lit tile is worked out again when the light moves.
+            if (!atOnce && largest < 1.0f / 255.0f) return;
+            for (int k = 0; k < 3; ++k) light[k] = target[k];
+            return;
+        }
+        for (int k = 0; k < 3; ++k) light[k] += d[k] / length * step;
+    };
+    follow(m_scene.diffuse, diffuse);
+    follow(m_scene.base, ambient);
 }
 
 // ---------------------------------------------------------------------------
@@ -1916,6 +1956,7 @@ void Scene::Update(int64_t deltaMs) {
             m_script.Tick(*this);
         }
         m_script.StepRelations(m_gameTimeMs);
+        FollowClock(false);
     }
 }
 
@@ -4286,8 +4327,8 @@ bool Scene::ReloadWeapon(LiveEntity& e) {
 // World+0x42b waives criticals.  `World::UpdateWorldTimeAndLighting
 // @004f2c10` sets it in single player while the world clock (World.gametime,
 // World+0x2fb, 70 ms a tick) reads under three game days, which
-// `ConvertMsecToDaysHMS @006ad6a0` counts at three times the clock: about 24
-// hours of play, so in practice all of a mission.  With it set, the critical
+// `ConvertMsecToDaysHMS @006ad6a0` counts at three times the clock.  The clock
+// is the campaign's, so that is the first trip or two.  With it set, the critical
 // rolls at @0061a420 and @0061ab00 skip a target whose attached AI isn't a
 // BaseAI (`IsAttachedBaseAIMaybe`, vtable +0xfc).  The squad's is a
 // SentryAI, which `CreateSentryAIForSelectedEntities @004e0130` swaps in for
@@ -4295,8 +4336,12 @@ bool Scene::ReloadWeapon(LiveEntity& e) {
 // lands on the squad.  Here an actor has a BaseAI when the map gives it a
 // <baseAI> record; the squad never has one.  The port has no multiplayer.
 bool Scene::CriticalWaived(const LiveEntity& target) const {
+    return FirstDays() && target.ai < 0;
+}
+
+bool Scene::FirstDays() const {
     constexpr int64_t kThreeGameDaysMs = 3LL * 24 * 60 * 60 * 1000;
-    return m_gameTimeMs * 3 < kThreeGameDaysMs && target.ai < 0;
+    return m_gameTimeMs * 3 < kThreeGameDaysMs;
 }
 
 int32_t Scene::RollHits(int32_t chance, int32_t shots, bool burst, int32_t critBonus,
@@ -11112,13 +11157,11 @@ void Scene::UpdateAmbient(int64_t deltaMs) {
     });
     StartMissionMusic();
 
-    // The time-of-day phase.  `UpdateWorldZonesTimeAndAmbientSound` computes
-    // one of 0 (none), 1, 2, 3, 4 from the world clock; the four predicates
-    // (FUN_006ad8c0 / 8a0 / 7a0 / 770) have no bodies.  The shipped records
-    // only ever carry 0 and 4, and the one documented value in
-    // `ambientExample.txt` is `night`, so 4 is read as night here.
-    const int hour = m_opt.haveTime ? m_opt.timeHour : 12;
-    const int phase = (hour >= 20 || hour < 6) ? 4 : 0;
+    // The time of day, as `UpdateWorldZonesTimeAndAmbientSound@004fd4e0` has
+    // it from the clock: 1 sunrise, 3 sunset, 4 night, else 2.  The shipped
+    // records only ever carry 0, any time, and 4.
+    const uint16_t sky = m_scene.time.flags;
+    const int phase = (sky & 0x20) != 0 ? 1 : (sky & 0x40) != 0 ? 3 : (sky & 1) != 0 ? 4 : 2;
 
     // One step of the fades a tick.
     m_ambientAccumMs += std::min<int64_t>(deltaMs, kMaxFrameMs);
@@ -11525,7 +11568,7 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
     std::vector<std::vector<std::string>> groups;
     const std::vector<uint8_t> prefix = World::BuildSavePrefix(
         mapPath.empty() ? m_misPath : mapPath, seconds, static_cast<int32_t>(m_ticks),
-        seconds, strings, groups);
+        seconds, m_gameTimeMs, FirstDays(), strings, groups);
 
     return copy.BuildSaveWorld(out, prefix, errorOut);
 }

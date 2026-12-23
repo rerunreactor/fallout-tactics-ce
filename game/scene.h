@@ -563,6 +563,8 @@ struct SceneOptions {
     bool haveInside = false;
     int64_t inside[3] = {0, 0, 0};
     double insideK = 3.0;
+    // Where `World.gametime` starts: the campaign's clock, when there is one.
+    int64_t clockMs = 0;
     bool haveTime = false;
     int timeHour = 0, timeMinute = 0;
     bool lights = true;
@@ -743,6 +745,8 @@ public:
     void EnableAmbient(AmbientSound& a, bool on);
     int64_t NextAmbientMs(const AmbientSound& a);
     int64_t m_ambientAccumMs = 0;
+    // The daylight for the clock as it stands: at once, or a step towards it.
+    void FollowClock(bool atOnce);
     void StartMissionMusic();
     void DisableAI() { m_aiEnabled = false; }
     // --- verification harness ---------------------------------------------
@@ -1243,6 +1247,7 @@ public:
     int64_t Ticks() const { return m_ticks; }
     int64_t GameTimeMs() const { return m_gameTimeMs; }
     void AdvanceGameTime(int64_t ms) { m_gameTimeMs += ms; }   // for tests
+    const WorldTime& TimeOfDay() const { return m_scene.time; }
     // How an item's Display Name reads to the player.  The string tables belong
     // to the UI, so it says; without one the Display Name stands.
     void SetItemNames(std::function<std::string(const std::string&)> f) {
@@ -1378,6 +1383,7 @@ private:
     // World+0x42b's waiver: no critical on a target without a BaseAI while the
     // world clock reads under three game days.  See RollHits.
     bool CriticalWaived(const LiveEntity& target) const;
+    bool FirstDays() const;
     // ResolveBurstAttackTargets @00614ac0: the shot allotment across the cone.
     struct BurstCandidate {
         int32_t idx;

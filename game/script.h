@@ -315,6 +315,9 @@ public:
 
     // --- what Load parsed -------------------------------------------------
     const std::vector<Trigger>& Triggers() const { return m_triggers; }
+    // The hour the mission starts at, 0 to 23, or -1 when the map leaves that to
+    // the clock (World+0x62f and +0x630).
+    int32_t StartingHour() const { return m_startingHour; }
     const std::vector<WorldZone>& Zones() const { return m_zones; }
     const std::vector<PlayerDef>& Players() const { return m_players; }
     // The squad's player joins team 1, whatever team the map gives it.
@@ -452,6 +455,7 @@ private:
     bool m_loaded = false;
 
     std::vector<Trigger> m_triggers;
+    int32_t m_startingHour = -1;
     std::vector<WorldZone> m_zones;
     std::vector<PlayerDef> m_players;
     std::vector<TeamDef> m_teams;

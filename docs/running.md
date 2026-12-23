@@ -182,7 +182,7 @@ Some values need explaining:
 |---|---|
 | `--size w,h` | Window size. Default: `1024,768`. |
 | `--centre x,z` or `x,y,z` | Start the camera on a world point. `--center` also works. |
-| `--time HH:MM` | Set the world clock, which drives the lighting. The default world time is 06:29 on the first day. |
+| `--time HH:MM` | Move the world clock on to this time of day, which drives the lighting. Without it, the world starts at 06:29 on the first day, or where the campaign's clock stands. |
 | `--lights on\|off` | Light entities on or off. |
 | `--light-base clock\|map\|white` | Base lighting: from the world clock (the default, as the game does), from the map's stored light rig (an editor snapshot), or plain white. |
 | `--inside x,z` or `x,y,z`, `--inside-k K` | The roof-fade reference point, and its radius scale. |
