@@ -401,6 +401,7 @@ struct LiveEntity {
     // being drawn, picked and hit-tested, and keeps its sprite so nothing
     // downstream has to cope with a null one.
     bool hidden = false;
+    bool taken = false;           // hidden because somebody picked it up
     // Container::MaybeUseEntity records the actor that opened it and
     // `Container::FinishedAnimationSequenceMaybe @005ac780` opens the loot
     // window for that actor when the "Opening" sequence ends.
@@ -1245,6 +1246,16 @@ public:
 
 private:
     void ResolveEntities();
+    void AddLiveEntities(size_t first, size_t last, size_t firstSquad);
+    // An item that left somebody's hands, to be laid down before the next tick.
+    struct DroppedItem {
+        LiveEntity::InvItem item;
+        int32_t world[3] = {0, 0, 0};
+    };
+    std::vector<DroppedItem> m_dropped;
+    void PutOnGround(const LiveEntity::InvItem& item, const int32_t world[3]);
+    void LayDroppedItems();
+    bool CanLieOnGround(const std::string& entPath);
     void RefreshEntityFrame(LiveEntity& e);
     // Entity::ProcessAnimation @005e2b00 and the idle re-selection it ends in.
     void ProcessAnimation(LiveEntity& e);

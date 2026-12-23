@@ -432,167 +432,10 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
 }
 
 // ---------------------------------------------------------------------------
-void Scene::ResolveEntities() {
-    // MILESTONE 17: the slot table, indexed, so `kEshEntityRef` properties can
-    // be followed.  See the note beside `m_slotIndex` in scene.h.
-    m_slotIndex.clear();
-    for (size_t i = 0; i < m_world.entityFile.entities.size(); ++i) {
-        m_slotIndex[m_world.entityFile.entities[i].slot] = i;
-    }
-    LoadRaceTables();
-
-    // The map's SpawnPoint, and the player slot it carries -- which is the
-    // squad's slot (mapview/NOTES.md 19).
-    for (const EntityInstance& e : m_world.entityFile.entities) {
-        if (e.className == "SpawnPoint" && e.hasFrame) {
-            m_spawnPlayer = e.playerIndex;
-            for (int k = 0; k < 3; ++k) {
-                m_spawn[k] = e.world[k];
-            }
-            m_haveSpawn = true;
-            break;
-        }
-    }
-
-    // The squad's player.  A SpawnPoint's "Player Index" only says which player
-    // owns the point, and a record without one reads as 0, the default
-    // `Entity::ClassType::Serialize @005e3450` gives it.  Mission 7's point and
-    // every point on the nineteen random-encounter maps have none, yet their
-    // scripts give player 1, the human side, its experience and objectives.
-    // In single player `SpawnPlayerAtAvailableSpawnPoint @004f4fb0` places the
-    // human player's squad, so the squad joins the point's player when that
-    // player is human, and the map's first human player otherwise.
-    // RECONSTRUCTION: how its caller, `SpawnPlayersAtMissionStart @00637050`,
-    // picks the slot isn't traced to the end.
-    if (m_haveSpawn && (m_opt.campaignStart || !m_opt.squad.empty() ||
-                        m_opt.saveWorld != nullptr)) {
-        const std::vector<PlayerDef> players = MissionScript::LoadPlayers(m_misPath);
-        const bool spawnHuman = m_spawnPlayer >= 0 &&
-                                static_cast<size_t>(m_spawnPlayer) < players.size() &&
-                                players[static_cast<size_t>(m_spawnPlayer)].side == 2;
-        if (!spawnHuman) {
-            for (size_t i = 0; i < players.size(); ++i) {
-                if (players[i].side == 2) {
-                    m_spawnPlayer = static_cast<int32_t>(i);
-                    break;
-                }
-            }
-        }
-    }
-
-    // --squad: the campaign roster the .mis does not carry.  PORTED from
-    // mapview/main.cpp step 1c; the formation itself is INVENTED there and is
-    // still invented here (SpawnEntityGroupInFormation @004f5a10 is a call site
-    // only).  Members go on a ring of radius 6 world units around the spawn.
-    std::vector<EntityInstance> squadInsts;
-    if (!m_opt.squad.empty() && m_haveSpawn) {
-        static const int kRing[8][2] = {{0, -6}, {5, -4}, {6, 0},  {5, 4},
-                                        {0, 6},  {-5, 4}, {-6, 0}, {-5, -4}};
-        for (size_t i = 0; i < m_opt.squad.size(); ++i) {
-            EntityInstance e;
-            e.className = "Actor";
-            e.slot = -1 - static_cast<int32_t>(i);
-            e.entPath = m_opt.squad[i];
-            if (e.entPath.rfind("entities/", 0) != 0) {
-                e.entPath = "entities/recruits/" + e.entPath;
-            }
-            if (e.entPath.size() < 4 || e.entPath.substr(e.entPath.size() - 4) != ".ent") {
-                e.entPath += ".ent";
-            }
-            e.hasFrame = true;
-            const int slot = static_cast<int>(i % 8);
-            e.world[0] = m_spawn[0] + kRing[slot][0];
-            e.world[1] = m_spawn[1];
-            e.world[2] = m_spawn[2] + kRing[slot][1];
-            for (int k = 0; k < 3; ++k) {
-                e.pos[k] = static_cast<float>(e.world[k]) / kEntityWorldScale;
-            }
-            e.playerIndex = m_spawnPlayer;
-            e.hasRotation = true;
-            e.animationRotation = slot;
-            std::string perr;
-            const EntProto* proto = m_protos->Get(e.entPath, &perr);
-            if (proto == nullptr) {
-                std::fprintf(stderr, "  SQUAD %s: %s\n", e.entPath.c_str(), perr.c_str());
-                continue;
-            }
-            for (int c = 0; c < 4; ++c) {
-                e.hasColour[c] = proto->block.esh.GetColour(kEntityColourNames[c], e.colour[c]);
-            }
-            squadInsts.push_back(std::move(e));
-        }
-    }
-
-    // MILESTONE 22.  The squad has to become part of the WORLD, not a list
-    // beside it, or `World::Save` has nothing to write for it: in a save
-    // written by the shipped game the squad is ordinary entity records in the
-    // player's slot, and the map's own placeholder Actors in that slot are
-    // gone.  So the two edits `World::ValidateSpawnPointsAndAssignTeamColors
-    // @004f53d0` makes at load are made to the record table itself here --
-    // destroy the placeholders, add the squad -- and everything downstream,
-    // the save included, sees one table.
-    if (m_opt.campaignStart || !m_opt.squad.empty()) {
-        if (m_spawnPlayer >= 0) {
-            std::vector<EntityInstance> kept;
-            kept.reserve(m_world.entityFile.entities.size());
-            for (EntityInstance& e : m_world.entityFile.entities) {
-                if (e.className == "Actor" && e.playerIndex == m_spawnPlayer) {
-                    const size_t row = static_cast<size_t>(e.slot) - 1;
-                    if (row < m_world.entityFile.slots.size()) {
-                        m_world.entityFile.slots[row].classIndex = 0xffff;
-                    }
-                    continue;
-                }
-                kept.push_back(std::move(e));
-            }
-            m_world.entityFile.entities = std::move(kept);
-        }
-        // Each new member takes the next slot after the table's last, which is
-        // what the original's slot allocator does with a free list it does not
-        // have here.
-        const size_t beforeAdd = m_world.entityFile.entities.size();
-        int32_t classIdx = -1;
-        for (size_t c = 0; c < m_world.entityFile.classNames.size(); ++c) {
-            if (m_world.entityFile.classNames[c] == "Actor") {
-                classIdx = static_cast<int32_t>(c);
-                break;
-            }
-        }
-        for (EntityInstance& e : squadInsts) {
-            std::string perr;
-            const EntProto* proto = m_protos->Get(e.entPath, &perr);
-            if (proto == nullptr || classIdx < 0) continue;
-            e.esh = proto->block.esh;
-            float frame[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
-            for (int k = 0; k < 9; ++k) frame[k] = e.rot[k];
-            for (int k = 0; k < 3; ++k) frame[9 + k] = e.pos[k];
-            e.esh.PutFrame("frame", frame);
-            e.esh.PutString("EntPath", e.entPath, 4);
-            e.esh.PutInt("Player Index", e.playerIndex);
-            if (e.hasRotation) e.esh.PutInt("animationRotation", e.animationRotation);
-            EntitySlot row;
-            row.classIndex = static_cast<uint16_t>(classIdx);
-            m_world.entityFile.slots.push_back(row);
-            e.slot = static_cast<int32_t>(m_world.entityFile.slots.size());
-            e.classIndex = classIdx;
-            e.className = "Actor";
-            m_world.entityFile.entities.push_back(e);
-        }
-        m_world.entityFile.slotCount =
-            static_cast<uint16_t>(m_world.entityFile.slots.size() + 1);
-        m_world.entityFile.liveCount =
-            static_cast<uint16_t>(m_world.entityFile.entities.size());
-        m_squadAdded = m_world.entityFile.entities.size() - beforeAdd;
-        squadInsts.clear();
-        m_slotIndex.clear();
-        for (size_t i = 0; i < m_world.entityFile.entities.size(); ++i) {
-            m_slotIndex[m_world.entityFile.entities[i].slot] = i;
-        }
-    }
-
-    const size_t mapCount = m_world.entityFile.entities.size();
-    const size_t firstSquad = mapCount - m_squadAdded;
-    for (size_t n = 0; n < mapCount; ++n) {
+// The live entities for the world's records from `first` up to `last`; the ones
+// from `firstSquad` on are squad members.
+void Scene::AddLiveEntities(size_t first, size_t last, size_t firstSquad) {
+    for (size_t n = first; n < last; ++n) {
         EntityInstance inst = m_world.entityFile.entities[n];
         const bool isSquad = n >= firstSquad;
         if (!inst.hasFrame) {
@@ -992,6 +835,231 @@ void Scene::ResolveEntities() {
         }
         m_entities.push_back(std::move(e));
     }
+}
+
+// RECONSTRUCTION: at the feet of whoever dropped it.  What the original does
+// with the item once `WorldHandler::HandleLootItemQuantityPrompt@00477420` has
+// asked how many isn't traced.
+void Scene::PutOnGround(const LiveEntity::InvItem& item, const int32_t world[3]) {
+    std::string perr;
+    const EntProto* proto = m_protos->Get(item.entPath, &perr);
+    if (proto == nullptr) return;
+    EntityFile& file = m_world.entityFile;
+    EntityInstance rec;
+    rec.className = proto->block.className.empty() ? item.cls : proto->block.className;
+    const auto cls = std::find(file.classNames.begin(), file.classNames.end(), rec.className);
+    rec.classIndex = static_cast<int32_t>(cls - file.classNames.begin());
+    if (cls == file.classNames.end()) file.classNames.push_back(rec.className);
+    rec.entPath = item.entPath;
+    rec.idB = 1;
+    rec.hasFrame = true;
+    float frame[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    for (int k = 0; k < 9; ++k) frame[k] = rec.rot[k];
+    for (int k = 0; k < 3; ++k) {
+        rec.world[k] = world[k];
+        rec.pos[k] = frame[9 + k] = static_cast<float>(world[k]) / kEntityWorldScale;
+    }
+    // Only what isn't the `.ent`'s own, as a map's records have it.
+    rec.esh.PutFrame("frame", frame);
+    rec.esh.PutString("EntPath", rec.entPath, 4);
+    rec.esh.PutInt("Count", std::max(1, item.count));
+    if (!item.tagName.empty()) rec.esh.PutString("Tag Name", item.tagName);
+    rec.tagName = item.tagName;
+    EntitySlot row;
+    row.idB = 1;
+    row.classIndex = static_cast<uint16_t>(rec.classIndex);
+    file.slots.push_back(row);
+    rec.slot = static_cast<int32_t>(file.slots.size());
+    file.slotCount = static_cast<uint16_t>(file.slots.size() + 1);
+    const size_t n = file.entities.size();
+    m_slotIndex[rec.slot] = n;
+    file.entities.push_back(std::move(rec));
+    file.liveCount = static_cast<uint16_t>(file.entities.size());
+    const size_t before = m_entities.size();
+    AddLiveEntities(n, n + 1, n + 1);
+    if (m_entities.size() > before) RefreshEntityFrame(m_entities.back());
+}
+
+// Items join the world between ticks: the list of entities may move in memory.
+void Scene::LayDroppedItems() {
+    std::vector<DroppedItem> dropped;
+    dropped.swap(m_dropped);
+    for (const DroppedItem& d : dropped) PutOnGround(d.item, d.world);
+}
+
+bool Scene::CanLieOnGround(const std::string& entPath) {
+    std::string perr;
+    const EntProto* proto = m_protos->Get(entPath, &perr);
+    if (proto == nullptr) return false;
+    EntityInstance inst;
+    inst.entPath = entPath;
+    inst.className = proto->block.className;
+    ApplyEntOverride(proto, &inst);
+    return !inst.spritePath.empty() && m_sprites->Get(inst.spritePath)->ok;
+}
+
+// ---------------------------------------------------------------------------
+void Scene::ResolveEntities() {
+    // MILESTONE 17: the slot table, indexed, so `kEshEntityRef` properties can
+    // be followed.  See the note beside `m_slotIndex` in scene.h.
+    m_slotIndex.clear();
+    for (size_t i = 0; i < m_world.entityFile.entities.size(); ++i) {
+        m_slotIndex[m_world.entityFile.entities[i].slot] = i;
+    }
+    LoadRaceTables();
+
+    // The map's SpawnPoint, and the player slot it carries -- which is the
+    // squad's slot (mapview/NOTES.md 19).
+    for (const EntityInstance& e : m_world.entityFile.entities) {
+        if (e.className == "SpawnPoint" && e.hasFrame) {
+            m_spawnPlayer = e.playerIndex;
+            for (int k = 0; k < 3; ++k) {
+                m_spawn[k] = e.world[k];
+            }
+            m_haveSpawn = true;
+            break;
+        }
+    }
+
+    // The squad's player.  A SpawnPoint's "Player Index" only says which player
+    // owns the point, and a record without one reads as 0, the default
+    // `Entity::ClassType::Serialize @005e3450` gives it.  Mission 7's point and
+    // every point on the nineteen random-encounter maps have none, yet their
+    // scripts give player 1, the human side, its experience and objectives.
+    // In single player `SpawnPlayerAtAvailableSpawnPoint @004f4fb0` places the
+    // human player's squad, so the squad joins the point's player when that
+    // player is human, and the map's first human player otherwise.
+    // RECONSTRUCTION: how its caller, `SpawnPlayersAtMissionStart @00637050`,
+    // picks the slot isn't traced to the end.
+    if (m_haveSpawn && (m_opt.campaignStart || !m_opt.squad.empty() ||
+                        m_opt.saveWorld != nullptr)) {
+        const std::vector<PlayerDef> players = MissionScript::LoadPlayers(m_misPath);
+        const bool spawnHuman = m_spawnPlayer >= 0 &&
+                                static_cast<size_t>(m_spawnPlayer) < players.size() &&
+                                players[static_cast<size_t>(m_spawnPlayer)].side == 2;
+        if (!spawnHuman) {
+            for (size_t i = 0; i < players.size(); ++i) {
+                if (players[i].side == 2) {
+                    m_spawnPlayer = static_cast<int32_t>(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    // --squad: the campaign roster the .mis does not carry.  PORTED from
+    // mapview/main.cpp step 1c; the formation itself is INVENTED there and is
+    // still invented here (SpawnEntityGroupInFormation @004f5a10 is a call site
+    // only).  Members go on a ring of radius 6 world units around the spawn.
+    std::vector<EntityInstance> squadInsts;
+    if (!m_opt.squad.empty() && m_haveSpawn) {
+        static const int kRing[8][2] = {{0, -6}, {5, -4}, {6, 0},  {5, 4},
+                                        {0, 6},  {-5, 4}, {-6, 0}, {-5, -4}};
+        for (size_t i = 0; i < m_opt.squad.size(); ++i) {
+            EntityInstance e;
+            e.className = "Actor";
+            e.slot = -1 - static_cast<int32_t>(i);
+            e.entPath = m_opt.squad[i];
+            if (e.entPath.rfind("entities/", 0) != 0) {
+                e.entPath = "entities/recruits/" + e.entPath;
+            }
+            if (e.entPath.size() < 4 || e.entPath.substr(e.entPath.size() - 4) != ".ent") {
+                e.entPath += ".ent";
+            }
+            e.hasFrame = true;
+            const int slot = static_cast<int>(i % 8);
+            e.world[0] = m_spawn[0] + kRing[slot][0];
+            e.world[1] = m_spawn[1];
+            e.world[2] = m_spawn[2] + kRing[slot][1];
+            for (int k = 0; k < 3; ++k) {
+                e.pos[k] = static_cast<float>(e.world[k]) / kEntityWorldScale;
+            }
+            e.playerIndex = m_spawnPlayer;
+            e.hasRotation = true;
+            e.animationRotation = slot;
+            std::string perr;
+            const EntProto* proto = m_protos->Get(e.entPath, &perr);
+            if (proto == nullptr) {
+                std::fprintf(stderr, "  SQUAD %s: %s\n", e.entPath.c_str(), perr.c_str());
+                continue;
+            }
+            for (int c = 0; c < 4; ++c) {
+                e.hasColour[c] = proto->block.esh.GetColour(kEntityColourNames[c], e.colour[c]);
+            }
+            squadInsts.push_back(std::move(e));
+        }
+    }
+
+    // MILESTONE 22.  The squad has to become part of the WORLD, not a list
+    // beside it, or `World::Save` has nothing to write for it: in a save
+    // written by the shipped game the squad is ordinary entity records in the
+    // player's slot, and the map's own placeholder Actors in that slot are
+    // gone.  So the two edits `World::ValidateSpawnPointsAndAssignTeamColors
+    // @004f53d0` makes at load are made to the record table itself here --
+    // destroy the placeholders, add the squad -- and everything downstream,
+    // the save included, sees one table.
+    if (m_opt.campaignStart || !m_opt.squad.empty()) {
+        if (m_spawnPlayer >= 0) {
+            std::vector<EntityInstance> kept;
+            kept.reserve(m_world.entityFile.entities.size());
+            for (EntityInstance& e : m_world.entityFile.entities) {
+                if (e.className == "Actor" && e.playerIndex == m_spawnPlayer) {
+                    const size_t row = static_cast<size_t>(e.slot) - 1;
+                    if (row < m_world.entityFile.slots.size()) {
+                        m_world.entityFile.slots[row].classIndex = 0xffff;
+                    }
+                    continue;
+                }
+                kept.push_back(std::move(e));
+            }
+            m_world.entityFile.entities = std::move(kept);
+        }
+        // Each new member takes the next slot after the table's last, which is
+        // what the original's slot allocator does with a free list it does not
+        // have here.
+        const size_t beforeAdd = m_world.entityFile.entities.size();
+        int32_t classIdx = -1;
+        for (size_t c = 0; c < m_world.entityFile.classNames.size(); ++c) {
+            if (m_world.entityFile.classNames[c] == "Actor") {
+                classIdx = static_cast<int32_t>(c);
+                break;
+            }
+        }
+        for (EntityInstance& e : squadInsts) {
+            std::string perr;
+            const EntProto* proto = m_protos->Get(e.entPath, &perr);
+            if (proto == nullptr || classIdx < 0) continue;
+            e.esh = proto->block.esh;
+            float frame[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+            for (int k = 0; k < 9; ++k) frame[k] = e.rot[k];
+            for (int k = 0; k < 3; ++k) frame[9 + k] = e.pos[k];
+            e.esh.PutFrame("frame", frame);
+            e.esh.PutString("EntPath", e.entPath, 4);
+            e.esh.PutInt("Player Index", e.playerIndex);
+            if (e.hasRotation) e.esh.PutInt("animationRotation", e.animationRotation);
+            EntitySlot row;
+            row.classIndex = static_cast<uint16_t>(classIdx);
+            m_world.entityFile.slots.push_back(row);
+            e.slot = static_cast<int32_t>(m_world.entityFile.slots.size());
+            e.classIndex = classIdx;
+            e.className = "Actor";
+            m_world.entityFile.entities.push_back(e);
+        }
+        m_world.entityFile.slotCount =
+            static_cast<uint16_t>(m_world.entityFile.slots.size() + 1);
+        m_world.entityFile.liveCount =
+            static_cast<uint16_t>(m_world.entityFile.entities.size());
+        m_squadAdded = m_world.entityFile.entities.size() - beforeAdd;
+        squadInsts.clear();
+        m_slotIndex.clear();
+        for (size_t i = 0; i < m_world.entityFile.entities.size(); ++i) {
+            m_slotIndex[m_world.entityFile.entities[i].slot] = i;
+        }
+    }
+
+    const size_t mapCount = m_world.entityFile.entities.size();
+    const size_t firstSquad = mapCount - m_squadAdded;
+    AddLiveEntities(0, mapCount, firstSquad);
 
     // A corpse restored from a save has to LOOK dead: `Actor::EntityWasKilled
     // @0054cc40` leaves the actor on the last frame of a Death sequence, and
@@ -1461,6 +1529,7 @@ void Scene::Update(int64_t deltaMs) {
         return;
     }
     m_nowMs += deltaMs;
+    LayDroppedItems();
 
     // MILESTONE 22 (VIDEO_GAPS M4): the floating status words expire.
     m_statusFloats.erase(std::remove_if(m_statusFloats.begin(), m_statusFloats.end(),
@@ -9347,6 +9416,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
         t.isCollectable = false;
         t.lootable = false;
         t.hidden = true;
+        t.taken = true;
         return true;
     }
 
@@ -10037,6 +10107,7 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         if (w.valid && !e.unarmedHand[to]) return fail("hand is full");
     }
     if (to == 2 && e.armour.valid) return fail("already wearing armour");
+    if (to == -1 && !CanLieOnGround(item.entPath)) return fail("That cannot be removed.");
 
     // Take it out.  A hand emptied of a real weapon falls back to the unarmed
     // one, which is what `Actor::GetIDOfEquippedItemInActiveSlot` would then
@@ -10098,8 +10169,12 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         if (to != -1) {
             AddToInventory(e, item);
         }
-        // to == -1 is a drop: the item leaves the actor.  There is no ground
-        // container in this port, so it is simply gone, and the log says so.
+        if (to == -1) {
+            DroppedItem d;
+            d.item = item;
+            for (int k = 0; k < 3; ++k) d.world[k] = e.world[k];
+            m_dropped.push_back(std::move(d));
+        }
     }
     Logf("%s: %s -> %s", e.label.c_str(), item.displayName.c_str(),
          to == -1 ? "the ground"
@@ -10482,6 +10557,7 @@ void Scene::StartMissionMusic() {
 // ---------------------------------------------------------------------------
 bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out,
                            std::string* errorOut) {
+    LayDroppedItems();
     World copy = m_world;
 
     // An entity's carried items are SEPARATE SLOTS pointed at by a
@@ -10683,6 +10759,23 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
         copy.entityFile.entities.push_back(std::move(mag));
         setRef(&copy.entityFile.entities[t.misIndex].esh, "Ammo", magSlot);
     }
+
+    // An item somebody picked up off the ground is gone, and its slot is free.
+    std::vector<bool> taken(copy.entityFile.entities.size(), false);
+    for (const LiveEntity& e : m_entities) {
+        if (e.taken && e.misIndex < taken.size()) taken[e.misIndex] = true;
+    }
+    std::vector<EntityInstance> kept;
+    for (size_t i = 0; i < copy.entityFile.entities.size(); ++i) {
+        EntityInstance& rec = copy.entityFile.entities[i];
+        const size_t row = static_cast<size_t>(rec.slot) - 1;
+        if (taken[i] && row < copy.entityFile.slots.size()) {
+            copy.entityFile.slots[row].classIndex = 0xffff;
+        } else {
+            kept.push_back(std::move(rec));
+        }
+    }
+    copy.entityFile.entities = std::move(kept);
 
     copy.entityFile.slotCount = static_cast<uint16_t>(copy.entityFile.slots.size() + 1);
     copy.entityFile.liveCount = static_cast<uint16_t>(copy.entityFile.entities.size());

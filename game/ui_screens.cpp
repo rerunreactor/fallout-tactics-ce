@@ -2324,7 +2324,8 @@ void Ui::PackMouseUp(Scene* scene, int32_t x, int32_t y, bool dragged) {
     std::string why;
     if (dragged) {
         const bool onBar = y >= BarY();
-        const bool ontoOurs = !onBar && x < m_W / 2;
+        const bool panel = m_screen == UiScreen::Inventory || m_screen == UiScreen::Loot;
+        const bool ontoOurs = panel && !onBar && x < m_W / 2;
         if (m_drag.lootRow >= 0) {
             if (ontoOurs && !scene->LootTransfer(true, m_drag.lootRow, 0, &why)) PushMessage(why);
             return;
@@ -2333,6 +2334,10 @@ void Ui::PackMouseUp(Scene* scene, int32_t x, int32_t y, bool dragged) {
             if (m_screen == UiScreen::Loot && m_drag.fromSlot >= 3 &&
                 !scene->LootTransfer(false, m_drag.fromSlot - 3, 0, &why)) {
                 PushMessage(why);
+            }
+            // Out over the world, it's dropped.
+            if (m_screen == UiScreen::Inventory || m_screen == UiScreen::None) {
+                Equip(scene, owner, m_drag.fromSlot, -1);
             }
             return;
         }
