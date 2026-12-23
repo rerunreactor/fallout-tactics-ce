@@ -795,6 +795,10 @@ public:
     // Needed after anything hands an actor a weapon or ammunition outside the
     // load path (the quartermaster, `--issue`, and every loot transfer).
     void RefreshAmmoReserves();
+    // `Weapon::ApplyEquip @005d9790` and `Weapon::UnApply @005d98d0`, for both
+    // hands: load each weapon from the pack, or put its rounds back there.
+    void LoadHands(int32_t entity);
+    void UnloadHands(int32_t entity);
 
     // --- MILESTONE 17: containers, corpses and ground items ---------------
     //
@@ -1333,6 +1337,14 @@ private:
     void ResolveAttack(LiveEntity& e);
     // Actor::ReloadActiveWeaponWithAnyAmmo @0054ec40.
     bool ReloadWeapon(LiveEntity& e);
+    bool ItemFromPath(const std::string& entPath, int32_t count, LiveEntity::InvItem* out,
+                      std::string* whyNot) const;
+    std::string AmmoEntFor(const WeaponDef& w) const;
+    void SetLoadedAmmo(WeaponDef& w, const std::string& entPath) const;
+    int32_t FindAmmo(const LiveEntity& e, int32_t hand) const;
+    int32_t LoadHand(LiveEntity& e, int32_t hand);
+    void UnloadHand(LiveEntity& e, int32_t hand);
+    void UpdateAmmoReserve(LiveEntity& e) const;
     int32_t RollHits(int32_t chance, int32_t shots, bool burst, int32_t critBonus,
                      bool betterCriticals, bool critWaived, int32_t* critFlagsOut);
     // World+0x42b's waiver: no critical on a target without a BaseAI while the
@@ -1401,6 +1413,8 @@ private:
     // returns: > 0 means "I acted", 0 means "fall through".
     float DemeanourAttack(BaseAiState& s);
     // ChooseWeaponModeAvoidingFriendlyFire @00520ac0, the mode half of it.
+    bool HandUsable(const LiveEntity& e, int32_t hand) const;
+    void AiChooseHand(int32_t entity);
     void AiChooseWeaponMode(BaseAiState& s);
     bool AiAttackHurtsFriends(const LiveEntity& e, int32_t target) const;
     float DemeanourFlee(BaseAiState& s);

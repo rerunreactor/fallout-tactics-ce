@@ -352,6 +352,7 @@ struct WeaponDef {
     // of when it draws the slot's icon.
     std::string spritePath;
     std::string ammoType, ammoVariant;
+    std::string loadedAmmo;          // the `.ent` of the rounds in the magazine
     std::string soundType;
     std::string primaryDamage = "normal";     // "Default Base Damage Type"
     std::string secondaryDamage;              // "Default Special Damage Type"

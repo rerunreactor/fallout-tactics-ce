@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "file.h"
+#include "vfs.h"
 
 namespace game {
 namespace {
@@ -825,6 +826,7 @@ void Scene::AddLiveEntities(size_t first, size_t last, size_t firstSquad) {
             // Its rounds, as for a hand weapon: the `Count` of the ammunition
             // entity its `Ammo` slot refers to, else a full magazine.
             e.turretAmmo = e.vehicleWeapon.magazine;
+            SetLoadedAmmo(e.vehicleWeapon, AmmoEntFor(e.vehicleWeapon));
             if (const EntityInstance* am = ResolveRef(inst.esh, "Ammo")) {
                 int32_t count = -1;
                 if (am->esh.GetInt("Count", &count) && count >= 0) e.turretAmmo = count;
@@ -1071,6 +1073,13 @@ void Scene::ResolveEntities() {
             e.animates = false;
             if (e.table != nullptr) e.cursor = static_cast<int32_t>(e.table->size()) - 1;
         }
+    }
+
+    // `World::ValidateSpawnPointsAndAssignTeamColors @004f53d0` equips everyone
+    // with what they hold as a mission starts, which loads their weapons.  A
+    // save comes with its magazines as they were.
+    if (m_opt.saveWorld == nullptr) {
+        for (size_t i = 0; i < m_entities.size(); ++i) LoadHands(static_cast<int32_t>(i));
     }
 
     // MILESTONE 22.  A world restored from a save brings its own squad: the
@@ -3304,15 +3313,11 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
     // the instance has had its say: `Armour::ApplyEquip @005bf690` only
     // rebuilds the sprite, and the AC / DT / DR reach the formula through the
     // wearer's derived stats.
-    // A loaded magazine, plus whatever the actor is carrying.
-    // `Weapon::GetAmmoOrUsesLeft @005db4e0` reads the weapon's own counter and
-    // every actor spawns with a full magazine; the spare rounds live in the
-    // `Inventory` block as `ILink<n>` entities of class Ammo, each with its own
-    // `Count`, which `Weapon::FindSuitableAmmoInInventory @005dae40` matches on
-    // `Ammo Type`.
-    e.ammo = e.weapon.magazine;
-    e.ammo2 = e.weapon2.magazine;
-    e.ammoReserve = 0;
+    // The rounds live in the `Inventory` block as `ILink<n>` entities of class
+    // Ammo, each with its own `Count`.  Every weapon a map places has an empty
+    // `Ammo` slot, so it holds nothing until `LoadHands` fills it from there.
+    e.ammo = 0;
+    e.ammo2 = 0;
     {
         // The instance's own Inventory when it embeds one, the prototype's
         // otherwise: a `.mis` actor references its inventory items by entity
@@ -3357,18 +3362,6 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
                 item.esh.GetFloat("Weight", &it.weight);
                 if (it.displayName.empty()) it.displayName = it.cls;
                 e.inventory.push_back(it);
-
-                if (item.className != "Ammo" || e.weapon.ammoType.empty()) continue;
-                std::string type;
-                item.esh.GetString("Ammo Type", &type);
-                if (type != e.weapon.ammoType) continue;
-                e.ammoReserve += count;
-                // The variant the spare rounds carry overrides the weapon's
-                // default: it is what LookupDamage*ByName is keyed on.
-                std::string variant;
-                if (item.esh.GetString("Ammo Variant", &variant) && !variant.empty()) {
-                    e.weapon.ammoVariant = variant;
-                }
             }
         }
     }
@@ -3403,23 +3396,16 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
         instance.GetBool("Hand2_override", &ov);
         if (ov) refWeapon("Hand2_", "Hand2", &e.weapon2);
         else refWeapon("Hand2", "Hand2_", &e.weapon2);
-        if (e.weapon.valid) {
-            // MILESTONE 22.  The rounds actually in the magazine are NOT a
-            // number on the weapon: `Weapon::FindSuitableAmmoInInventory
-            // @005dae40` and the shipped save agree that the loaded ammunition
-            // is its own entity, referenced by the weapon's `Ammo` slot, and
-            // its `Count` is the round count.  Milestone 8 filled the magazine
-            // to capacity on every load because nothing followed that
-            // reference; a saved half-empty magazine came back full.
-            e.ammo = e.weapon.magazine;
-        }
-        e.ammo2 = e.weapon2.magazine;
+        // MILESTONE 22.  The rounds in a magazine are NOT a number on the
+        // weapon: the loaded ammunition is its own entity, which the weapon's
+        // `Ammo` slot refers to, and its `Count` is the round count.
         for (int h = 0; h < 2; ++h) {
             if (handRec[h] == nullptr) continue;
-            if (const EntityInstance* am = ResolveRef(handRec[h]->esh, "Ammo")) {
-                int32_t count = -1;
-                if (am->esh.GetInt("Count", &count) && count >= 0) e.HandAmmo(h) = count;
-            }
+            const EntityInstance* am = ResolveRef(handRec[h]->esh, "Ammo");
+            int32_t count = 0;
+            if (am == nullptr || !am->esh.GetInt("Count", &count) || count <= 0) continue;
+            e.HandAmmo(h) = count;
+            SetLoadedAmmo(e.Hand(h), am->entPath.empty() ? AmmoEntFor(e.Hand(h)) : am->entPath);
         }
 
         // MILESTONE 22.  THE ARMOUR SLOT IS THE INSTANCE'S, NOT THE
@@ -3504,15 +3490,6 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
                 // The referenced list is the real one; anything the prototype
                 // pass put here is the prototype's placeholder.
                 e.inventory = items;
-                e.ammoReserve = 0;
-                for (const LiveEntity::InvItem& it : e.inventory) {
-                    if (it.cls != "Ammo" || e.weapon.ammoType.empty()) continue;
-                    std::string perr;
-                    const EntProto* ip = m_protos->Get(it.entPath, &perr);
-                    std::string type;
-                    if (ip != nullptr) ip->block.esh.GetString("Ammo Type", &type);
-                    if (type == e.weapon.ammoType) e.ammoReserve += it.count;
-                }
             }
         }
     }
@@ -4043,12 +4020,10 @@ bool Scene::SetWeaponMode(int32_t index, const std::string& modeName) {
 // (`Actor::ReloadWeaponWithSelectedAmmo@0054f110`, `GetCurrentAP() >= ActionTypes["reload"]`).
 bool Scene::ReloadWeapon(LiveEntity& e) {
     if (!e.weapon.valid || e.weapon.magazine <= 0) return false;
-    if (e.ammoReserve <= 0 || e.ammo >= e.weapon.magazine) return false;
+    if (e.ammo >= e.weapon.magazine || FindAmmo(e, e.handSelected) < 0) return false;
     const int32_t cost = ActionTypeCost("reload");
     if (e.ap < static_cast<float>(cost)) return false;
-    const int32_t take = std::min(e.weapon.magazine - e.ammo, e.ammoReserve);
-    e.ammo += take;
-    e.ammoReserve -= take;
+    const int32_t take = LoadHand(e, e.handSelected);
     e.ap -= static_cast<float>(cost);
     if (e.ap < 0.05f) e.ap = 0.0f;
     Logf("%s reloads %s: %d rounds (%d left in pack), %d AP", e.label.c_str(),
@@ -4847,6 +4822,9 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
             kept.push_back(it);
         }
         e.inventory.swap(kept);
+        // The rounds in the hands' weapons go to the pack when the weapons are
+        // taken off the body.  RECONSTRUCTION: here they are there at once.
+        UnloadHands(static_cast<int32_t>(&e - m_entities.data()));
         // The equipped weapons and armour stay on the body and are what the
         // loot window's left list shows beside the pack; the unarmed pair is
         // not in `slot_equip` and is not lootable.
@@ -4881,10 +4859,6 @@ void Scene::KillEntity(LiveEntity& e, const std::string& damageType, int32_t dam
             it.tagName = e.armour.tagName;
             it.armour = e.armour;
             e.inventory.push_back(it);
-        }
-        if (e.ammoReserve > 0) {
-            // The magazine's rounds are not a stack of their own; the spare
-            // ammunition already is one and stayed in the list.
         }
     }
     // The body fall.  The death CRY rides the Death sequence's own -44 marker
@@ -6127,13 +6101,54 @@ bool Scene::MoveToward(BaseAiState& s, float wx, float wz, bool run) {
 // The final boss (`Actor::IsCyborgGeneral @0056c8a0`, by its sprite) steps
 // through its weapon's modes instead, each time it has used up 0 to 3 rounds.
 //
-// Not ported: the other half of the function, which swaps hands, puts an empty
-// weapon away and takes a better one from the pack or the ground.
+// Before that it sees to the hands (`AiChooseHand`).  Not ported: taking a
+// better weapon from the pack or the ground (`SphereSearch_2 @005224c0`).
 // ---------------------------------------------------------------------------
+
+// Whether a hand can attack: it has the rounds its mode uses, or the pack does.
+bool Scene::HandUsable(const LiveEntity& e, int32_t hand) const {
+    const WeaponDef& w = e.Hand(hand);
+    if (!w.valid) return false;
+    const WeaponMode* mode = w.Mode();
+    return w.magazine <= 0 || mode == nullptr || e.HandAmmo(hand) >= mode->ammoUsage ||
+           FindAmmo(e, hand) >= 0;
+}
+
+// The first part of `ChooseWeaponModeAvoidingFriendlyFire @00520ac0`: a weapon
+// with nothing to fire goes in the pack, which leaves the bare hand, and the
+// other hand takes over when only it can attack.  From a weapon that reaches
+// less than 5 m it also changes to one that reaches further, or three times in
+// ten to another short one.
+void Scene::AiChooseHand(int32_t entity) {
+    LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+    if (e.gunnerHolds >= 0) return;
+    const int32_t active = e.handSelected, other = 1 - active;
+    for (const int32_t h : {active, other}) {
+        if (e.Hand(h).valid && !e.HandUnarmed(h) && !HandUsable(e, h)) {
+            MoveItem(entity, h, 3, nullptr);
+        }
+    }
+    if (!HandUsable(e, other)) return;
+    bool swap = !HandUsable(e, active);
+    if (!swap) {
+        auto range = [&](int32_t h) {
+            const WeaponMode* mode = e.Hand(h).Mode();
+            return mode != nullptr ? mode->maxRange : 0.0f;
+        };
+        if (range(active) >= 5.0f) return;
+        swap = range(other) > 5.0f ||
+               static_cast<float>(m_rng.Rand15()) * k::kRandUnit < 0.3f;
+    }
+    if (!swap) return;
+    SwapHands(entity);
+    Logf("%s changes hands: %s", e.label.c_str(), e.weapon.displayName.c_str());
+}
+
 void Scene::AiChooseWeaponMode(BaseAiState& s) {
     const double now = static_cast<double>(m_ticks) * 0.07;
     if (now < s.nextWeaponChoice) return;
     s.nextWeaponChoice = now + 2.0;
+    AiChooseHand(s.entity);
     LiveEntity& e = m_entities[static_cast<size_t>(s.entity)];
     WeaponDef& w = e.weapon;
     if (w.NumModes() == 0) return;
@@ -8469,6 +8484,8 @@ void Scene::GunnerReturnsGun(int32_t gunner) {
     if (g.gunnerHolds < 0) return;
     LiveEntity& v = m_entities[static_cast<size_t>(g.gunnerHolds)];
     v.turretAmmo = g.ammo;
+    v.vehicleWeapon.loadedAmmo = g.weapon.loadedAmmo;
+    v.vehicleWeapon.ammoVariant = g.weapon.ammoVariant;
     g.weapon = g.stashedWeapon;
     g.ammo = g.stashedAmmo;
     g.unarmedHand[0] = g.stashedUnarmed;
@@ -9842,13 +9859,15 @@ void Scene::AddToInventory(LiveEntity& e, const LiveEntity::InvItem& item) {
         // `Collectable::MaybeCheckingIfMergeableAndMatching @005c1b20` compares
         // the two entities; the strongest identity the port carries is the
         // `.ent` path, and a weapon with its own magazine state never merges.
-        if (have.entPath == item.entPath && !have.entPath.empty() && item.cls != "Weapon" &&
-            item.cls != "Armour" && item.cls != "Armor") {
+        if (IEq(have.entPath, item.entPath.c_str()) && !have.entPath.empty() &&
+            item.cls != "Weapon" && item.cls != "Armour" && item.cls != "Armor") {
             have.count += item.count;
+            UpdateAmmoReserve(e);
             return;
         }
     }
     e.inventory.push_back(item);
+    UpdateAmmoReserve(e);
 }
 
 bool Scene::TransferItem(int32_t from, int32_t to, int32_t index, int32_t count,
@@ -9893,6 +9912,7 @@ bool Scene::TransferItem(int32_t from, int32_t to, int32_t index, int32_t count,
         src.inventory[static_cast<size_t>(index)].count -= count;
     }
     item.count = count;
+    UpdateAmmoReserve(src);
     AddToInventory(dst, item);
     Logf("%s -> %s: %s%s", src.ShownName().c_str(), dst.ShownName().c_str(),
          item.displayName.c_str(), count >= 2 ? Fmt(" x%d", count).c_str() : "");
@@ -10087,32 +10107,28 @@ bool Scene::ForceEquipByPath(int32_t index, const std::string& entPath,
     e.weapon.path = entPath;      // ReadWeapon fills the stats, not the path
     proto->block.esh.GetString("Tag Name", &e.weapon.tagName);
     e.unarmedHand[0] = false;
-    e.ammo = w.magazine;
-    RefreshAmmoReserves();
+    e.ammo = w.magazine;          // a test's weapon comes loaded
+    SetLoadedAmmo(e.weapon, AmmoEntFor(e.weapon));
+    UpdateAmmoReserve(e);
     return true;
 }
 
-bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t slot,
-                           int32_t count, std::string* whyNot, const std::string& tag) {
-    if (entity < 0 || static_cast<size_t>(entity) >= m_entities.size()) {
-        if (whyNot) *whyNot = "no actor";
-        return false;
-    }
-    LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+bool Scene::ItemFromPath(const std::string& entPath, int32_t count, LiveEntity::InvItem* out,
+                         std::string* whyNot) const {
     std::string perr;
     const EntProto* proto = m_protos->Get(entPath, &perr);
     if (proto == nullptr) {
         if (whyNot) *whyNot = perr;
         return false;
     }
-    LiveEntity::InvItem it;
+    LiveEntity::InvItem& it = *out;
+    it = LiveEntity::InvItem();
     it.entPath = entPath;
     it.count = count;
     proto->block.esh.GetString("Display Name", &it.displayName);
     proto->block.esh.GetString("Item Type", &it.itemType);
     proto->block.esh.GetString("Sprite", &it.spritePath);
     proto->block.esh.GetString("Tag Name", &it.tagName);
-    if (!tag.empty()) it.tagName = tag;
     it.cls = proto->block.className;
     proto->block.esh.GetFloat("Weight", &it.weight);
     // MILESTONE 18: the two helper-item shapes, as `ReadItemInstance` reads
@@ -10131,6 +10147,19 @@ bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t s
     }
     if (it.cls == "Weapon") ReadWeapon(proto->block.esh, &it.weapon);
     if (it.cls == "Armor" || it.cls == "Armour") ReadArmour(proto->block.esh, &it.armour);
+    return true;
+}
+
+bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t slot,
+                           int32_t count, std::string* whyNot, const std::string& tag) {
+    if (entity < 0 || static_cast<size_t>(entity) >= m_entities.size()) {
+        if (whyNot) *whyNot = "no actor";
+        return false;
+    }
+    LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+    LiveEntity::InvItem it;
+    if (!ItemFromPath(entPath, count, &it, whyNot)) return false;
+    if (!tag.empty()) it.tagName = tag;
     it.weapon.tagName = it.tagName;
     it.armour.tagName = it.tagName;
     // MILESTONE 17: an unarmed weapon does not hold the slot against a real
@@ -10140,7 +10169,8 @@ bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t s
         e.Hand(slot) = it.weapon;
         if (e.Hand(slot).path.empty()) e.Hand(slot).path = entPath;
         e.HandUnarmed(slot) = false;
-        e.HandAmmo(slot) = it.weapon.magazine;
+        e.HandAmmo(slot) = 0;
+        LoadHand(e, slot);
         return true;
     }
     if (slot == 2 && it.armour.valid && !e.armour.valid) {
@@ -10153,26 +10183,114 @@ bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t s
     return true;
 }
 
+// `Weapon::FindSuitableAmmoInInventory @005db4b0`: the first stack in the pack
+// of the weapon's ammunition type, and while there are rounds in the magazine
+// only one of the same ammunition.
+int32_t Scene::FindAmmo(const LiveEntity& e, int32_t hand) const {
+    const WeaponDef& w = e.Hand(hand);
+    if (!w.valid || w.ammoType.empty() || IEq(w.ammoType, "None")) return -1;
+    for (size_t i = 0; i < e.inventory.size(); ++i) {
+        const LiveEntity::InvItem& it = e.inventory[i];
+        if (it.cls != "Ammo") continue;
+        std::string perr, type;
+        const EntProto* proto = m_protos->Get(it.entPath, &perr);
+        if (proto == nullptr) continue;
+        proto->block.esh.GetString("Ammo Type", &type);
+        if (type != w.ammoType) continue;
+        if (e.HandAmmo(hand) > 0 && !IEq(it.entPath, w.loadedAmmo.c_str())) continue;
+        return static_cast<int32_t>(i);
+    }
+    return -1;
+}
+
+// The rounds in a magazine decide the variant, which is what the damage
+// lookups are keyed on.
+void Scene::SetLoadedAmmo(WeaponDef& w, const std::string& entPath) const {
+    w.loadedAmmo = entPath;
+    if (entPath.empty()) return;
+    std::string perr, variant;
+    const EntProto* proto = m_protos->Get(entPath, &perr);
+    if (proto != nullptr && proto->block.esh.GetString("Ammo Variant", &variant) &&
+        !variant.empty()) {
+        w.ammoVariant = variant;
+    }
+}
+
+// `Weapon::WeaponLoadingAmmoRelated @005da5f0`: fill the magazine from that
+// stack.  Returns the rounds moved.
+int32_t Scene::LoadHand(LiveEntity& e, int32_t hand) {
+    WeaponDef& w = e.Hand(hand);
+    const int32_t at = w.magazine > 0 ? FindAmmo(e, hand) : -1;
+    int32_t take = 0;
+    if (at >= 0) {
+        LiveEntity::InvItem& stack = e.inventory[static_cast<size_t>(at)];
+        take = std::max(0, std::min(w.magazine - e.HandAmmo(hand), stack.count));
+        e.HandAmmo(hand) += take;
+        SetLoadedAmmo(w, stack.entPath);
+        stack.count -= take;
+        if (stack.count <= 0) e.inventory.erase(e.inventory.begin() + at);
+    }
+    UpdateAmmoReserve(e);
+    return take;
+}
+
+// `Weapon::MaybeUnloadAmmoFromWeapon @005dadd0`: the rounds go back to the pack
+// as ammunition.
+void Scene::UnloadHand(LiveEntity& e, int32_t hand) {
+    WeaponDef& w = e.Hand(hand);
+    LiveEntity::InvItem rounds;
+    if (e.HandAmmo(hand) > 0 && !w.loadedAmmo.empty() &&
+        ItemFromPath(w.loadedAmmo, e.HandAmmo(hand), &rounds, nullptr)) {
+        AddToInventory(e, rounds);
+    }
+    e.HandAmmo(hand) = 0;
+    w.loadedAmmo.clear();
+    UpdateAmmoReserve(e);
+}
+
+void Scene::LoadHands(int32_t entity) {
+    LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+    if (!e.isCombatant) return;
+    LoadHand(e, 0);
+    LoadHand(e, 1);
+}
+
+void Scene::UnloadHands(int32_t entity) {
+    LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+    if (!e.isCombatant) return;
+    GunnerReturnsGun(entity);      // a vehicle's gun stays with the vehicle
+    UnloadHand(e, 0);
+    UnloadHand(e, 1);
+}
+
+// PORT ADDITION: the ammunition for a weapon whose rounds don't say which they
+// are, as in this port's older saves.  The weapon's own variant if there is
+// one, else any of the type.
+std::string Scene::AmmoEntFor(const WeaponDef& w) const {
+    std::string any, exact;
+    if (w.magazine <= 0) return any;
+    ft::VfsEnumerate("entities/items/ammo/", ".ent", [&](const std::string& key) {
+        std::string perr, type, variant;
+        const EntProto* proto = m_protos->Get(key, &perr);
+        if (proto == nullptr) return;
+        proto->block.esh.GetString("Ammo Type", &type);
+        if (type != w.ammoType) return;
+        proto->block.esh.GetString("Ammo Variant", &variant);
+        if (any.empty()) any = key;
+        if (exact.empty() && variant == w.ammoVariant) exact = key;
+    });
+    return exact.empty() ? any : exact;
+}
+
+// The spare rounds a reload of the selected hand would draw on.
+void Scene::UpdateAmmoReserve(LiveEntity& e) const {
+    const int32_t at = FindAmmo(e, e.handSelected);
+    e.ammoReserve = at < 0 ? 0 : e.inventory[static_cast<size_t>(at)].count;
+}
+
 void Scene::RefreshAmmoReserves() {
     for (LiveEntity& e : m_entities) {
-        if (!e.isCombatant) continue;
-        e.ammoReserve = 0;
-        if (!e.weapon.valid || e.weapon.ammoType.empty()) continue;
-        for (const LiveEntity::InvItem& it : e.inventory) {
-            if (it.cls != "Ammo") continue;
-            std::string perr;
-            const EntProto* proto = m_protos->Get(it.entPath, &perr);
-            if (proto == nullptr) continue;
-            std::string type;
-            proto->block.esh.GetString("Ammo Type", &type);
-            if (type != e.weapon.ammoType) continue;
-            e.ammoReserve += it.count;
-            std::string variant;
-            if (proto->block.esh.GetString("Ammo Variant", &variant) && !variant.empty()) {
-                e.weapon.ammoVariant = variant;
-            }
-        }
-        if (e.ammo > e.weapon.magazine) e.ammo = e.weapon.magazine;
+        if (e.isCombatant) UpdateAmmoReserve(e);
     }
 }
 
@@ -10246,11 +10364,11 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
     // Take it out.  A hand emptied of a real weapon falls back to the unarmed
     // one, which is what `Actor::GetIDOfEquippedItemInActiveSlot` would then
     // hand the fire path.
-    const int32_t rounds = from == 0 || from == 1 ? e.HandAmmo(from) : -1;
     if (from == 0 || from == 1) {
+        UnloadHand(e, from);
+        item.weapon.loadedAmmo.clear();
         e.Hand(from) = e.BareHand(from);
         e.HandUnarmed(from) = e.Hand(from).valid;
-        e.HandAmmo(from) = 0;
     }
     else if (from == 2) {
         ApplyArmourToDerived(e, e.armour, -1);
@@ -10282,8 +10400,8 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         w.SelectStrongestMode();   // `Weapon::ApplyEquip @005d9790`
         e.Hand(to) = w;
         e.HandUnarmed(to) = false;
-        // From hand to hand it keeps its rounds.
-        e.HandAmmo(to) = rounds >= 0 ? rounds : w.magazine;
+        e.HandAmmo(to) = 0;
+        LoadHand(e, to);
     } else if (to == 2) {
         ArmourDef a = item.armour;
         if (!a.valid) {
@@ -10770,6 +10888,8 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
             mag.esh.version = 1;
             mag.esh.PutInt("Count", stashed ? e.stashedAmmo : e.HandAmmo(h));
             mag.esh.PutString("Ammo Type", w.ammoType, 9);
+            mag.esh.PutString("EntPath", w.loadedAmmo, 4);
+            mag.entPath = w.loadedAmmo;
             mag.idB = 1;
             EntitySlot mrow;
             mrow.idB = 1;
