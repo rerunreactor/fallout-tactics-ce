@@ -263,6 +263,7 @@ struct LiveEntity {
     // "XP Reward" (Actor+0xfe9): what killing it is worth, see KillExperience.
     int32_t xpReward = 0;
     bool alwaysFriend = false;      // "Always Friend", Actor+0xf9c
+    bool immuneFriendly = false;    // "ImmuneFriendly", Actor+0xfe6
     // MILESTONE 12: the campaign carries this between missions.  `Add
     // Experience` (`ActionAddExperience`) credits the PLAYER, not a unit, so
     // the per-member figure is the mission total shared out at the debrief.
@@ -1119,6 +1120,9 @@ public:
     // Every detection event this run, "tick obs tgt terms...", when enabled.
     void TraceDetection(bool on) { m_traceDetect = on; }
     void SetDifficultyMultiplier(float m) { m_difficultyMultiplier = m; }
+    // `{game.friendlyFire}`, World+0x789: how much of an attack's damage a
+    // friend it wasn't aimed at takes.
+    void SetFriendlyFire(float f) { m_friendlyFire = f; }
     float DifficultyMultiplier() const { return m_difficultyMultiplier; }
 
     // MILESTONE 16: selection is a SET, not one entity.
@@ -1537,6 +1541,7 @@ private:
     // its reciprocal for a human player's shot at an AI player's entity, and
     // the value itself the other way round.
     float m_difficultyMultiplier = 1.0f;
+    float m_friendlyFire = 0.25f;               // as bos.cfg ships
 };
 
 }  // namespace game

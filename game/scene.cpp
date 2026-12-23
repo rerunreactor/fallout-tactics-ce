@@ -3158,6 +3158,9 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
     if (const Esh* src = pick("Rank")) src->GetString("Rank", &e.rank);
     if (const Esh* src = pick("XP Reward")) src->GetInt("XP Reward", &e.xpReward);
     if (const Esh* src = pick("Always Friend")) src->GetBool("Always Friend", &e.alwaysFriend);
+    if (const Esh* src = pick("ImmuneFriendly")) {
+        src->GetBool("ImmuneFriendly", &e.immuneFriendly);
+    }
 
     // Hand1 is the active slot: `Actor::GetIDOfEquippedItemInActiveSlot`
     // returns ct_.slot_equip[handselected], and every shipped actor starts on
@@ -4639,6 +4642,18 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     // Hit the Deck: `ApplyRadiusDamageToTarget` halves a blast victim's
     // damage (`trunc(damage * 0.5)`) before the message reaches it.
     if (blast && target.attr.perks[kPerkHitTheDeck] > 0) total /= 2;
+    // `Actor::ApplyAttackResultToEntity @0054b720`: a friend hit by an attack
+    // aimed at someone else takes only part of it.  A vehicle takes it all,
+    // and so does whoever is caught in their own blast.
+    const int32_t targetIdx = static_cast<int32_t>(&target - m_entities.data());
+    const bool strayHit = !target.isVehicle && &target != &attacker &&
+                          attacker.attackTarget != targetIdx &&
+                          m_script.Relation(target.playerIndex, attacker.playerIndex) > 0;
+    if (strayHit) {
+        total = target.immuneFriendly
+                    ? 0
+                    : static_cast<int32_t>(static_cast<float>(total) * m_friendlyFire);
+    }
 
     const int32_t hpBefore = target.hp;
     const bool wasDisabled = target.isVehicle && VehicleDisabled(target);
@@ -4665,10 +4680,11 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     }
 
     const char* modeName = mode.modeName.empty() ? "attack" : mode.modeName.c_str();
-    Logf("%s hits %s with %s (%s) x%d: %d damage (DT %d, DR %d%%, %s) HP %d->%d%s",
+    Logf("%s hits %s with %s (%s) x%d: %d damage (DT %d, DR %d%%, %s) HP %d->%d%s%s",
          attacker.label.c_str(), target.label.c_str(), attacker.weapon.displayName.c_str(),
          modeName, hits, total, armourDT, armourDR, DamageTypeName(dt), hpBefore,
-         target.hp < 0 ? 0 : target.hp, critFlags != 0 ? "  CRITICAL" : "");
+         target.hp < 0 ? 0 : target.hp, critFlags != 0 ? "  CRITICAL" : "",
+         strayHit ? "  friendly fire" : "");
 
     if (target.isVehicle) {
         // No blood, flinch or knockdown: the vehicle only loses hit points,
