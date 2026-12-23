@@ -196,6 +196,8 @@ add_executable(fotgame WIN32
     game/script.cpp
     game/ai.cpp
     game/ui.cpp
+    game/char_screen.cpp
+    game/sheet.cpp
     game/ui_screens.cpp
     game/campaign.cpp
     game/campaign_save.cpp

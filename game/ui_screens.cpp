@@ -94,31 +94,6 @@ constexpr int32_t kApTextX0 = 7, kApTextY0 = 52, kApTextX1 = 137, kApTextY1 = 68
 constexpr int32_t kAmmoBarX = 134, kAmmoBarY = 44, kAmmoBarTicks = 39;
 constexpr int32_t kCheckX = 117, kCheckY = 47;
 
-// `WCharacter`, `WCharacter::WCharacter@00458b40`.  The two panel origins the constructor
-// stores at this+0x1596 (AX) and this+0x1592 (SX).
-constexpr int32_t kCharAX = 0, kCharSX = 300;
-constexpr int32_t kSpecialY0 = 59, kSpecialPitch = 32;      // BuildAttributeSpinnerControls
-constexpr int32_t kSkillY0 = 68, kSkillPitch = 10;          // CreateSkillSelectionButtons
-constexpr int32_t kDerivedY0 = 174, kDerivedPitch = 11;     // BuildCharacterStatComparisonRows
-constexpr int32_t kStatusY0 = 47;   // and pitch 11, for the eight rows below it
-
-// The three `.data` tables, read out of the executable.
-// 008a6b70: the seven SPECIAL keys.
-const char* const kSpecialKeys[7] = {"strength", "perception",   "endurance", "charisma",
-                                     "intelligence", "agility", "luck"};
-// 008a6b18: the eighteen skill keys, which are exactly combat.h's SkillId order.
-const char* const kSkillKeys[18] = {
-    "smallGuns", "bigGuns", "energyWeapons", "unarmed", "meleeWeapons", "throwing",
-    "firstAid",  "doctor",  "sneak",         "lockpick", "steal",       "traps",
-    "science",   "repair",  "pilot",         "barter",  "gambling",    "outdoorsman"};
-// 00898f34: the twelve derived-stat keys the sheet lists, and 00898f68: the
-// per-row flag that picks the "%d%%" format over "%d".
-const char* const kDerivedKeys[12] = {
-    "armorClass",  "meleeDamage",  "bonusDamage",     "normalResist",
-    "poisonResist", "radiationResist", "maxActionPoints", "maxCarryWeight",
-    "healRate",    "criticalChance", "skillPerLevel",  "levelsPerPerk"};
-const uint8_t kDerivedPercent[12] = {0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0};
-
 // The skilldex list.  `WSkillDex` is in NO dump (one construction call, mode
 // 10, size 0x13E, `WGameMain::SetActiveGameWindowMode@00471ad0`) so neither its buttons nor their
 // positions are recoverable.  What IS shipped is `keys.cfg`, whose eight
@@ -459,6 +434,8 @@ void Ui::Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H) {
     c.SetClip(0, 0, W, H);
     m_tooltip.clear();
     m_trace.clear();
+    // Every way out of the character screen but Done forgets what was changed.
+    if (m_screen != UiScreen::Character) m_charScreen.Close();
 
     switch (m_screen) {
         case UiScreen::Inventory: DrawInventory(scene, &c); break;
@@ -1378,133 +1355,14 @@ void Ui::DrawLoot(Scene* scene, Canvas* c) {
 }
 
 // ---------------------------------------------------------------------------
-// The character sheet.
+// The character sheet: see char_screen.h.
 // ---------------------------------------------------------------------------
 void Ui::DrawCharacter(Scene* scene, Canvas* c) {
-    const Art* back = Res()->Image("gui/back/CharReview.zar");
-    const Rect r = Modal(800, 472);
+    const Rect r = Modal(CharScreen::kWidth, CharScreen::kHeight);
     c->SetClip(r.x0, r.y0, r.x1, r.y1);
-    if (back->ok) c->Blit(*back, r.x0, r.y0);
-    const Art* fill = Res()->Image("gui/back/CharRightFill.zar");
-    if (fill->ok) c->Blit(*fill, r.x0 + 600, r.y0);
-
-    const int32_t sel = scene->Selected();
-    if (sel < 0 || static_cast<size_t>(sel) >= scene->Entities().size()) {
-        c->SetClip(0, 0, m_W, m_H);
-        return;
-    }
-    const LiveEntity& e = scene->Entities()[static_cast<size_t>(sel)];
-    const Attributes& a = e.attr;
-    const int32_t special[7] = {a.strength,     a.perception, a.endurance, a.charisma,
-                                a.intelligence, a.agility,    a.luck};
-
-    // The seven SPECIAL rows: `BuildAttributeSpinnerControls @0045f1e0` runs
-    // y = 0x3B, y += 0x20 while y < 0x11B -- seven rows, pitch 32.
-    for (int32_t i = 0; i < 7; ++i) {
-        const int32_t y = r.y0 + kSpecialY0 + i * kSpecialPitch;
-        // the abbreviation, (AX+7, y-22)-(AX+0x24, y)
-        m_style.large.DrawAligned(c, r.x0 + kCharAX + 7, y - 22, r.x0 + kCharAX + 36, y,
-                                  m_loc.Get(std::string("short_") + kSpecialKeys[i]),
-                                  m_style.buttonText, 0);
-        // the value spinner, (AX+0x27, y-0x13)
-        m_style.large.Draw(c, r.x0 + kCharAX + 39, y - 19, Fmt("%d", special[i]),
-                           m_style.buttonYellow);
-        // the descriptor, (AX+0x4E, y-0x12)-(AX+0x84, y+4)
-        m_style.normal.DrawAligned(c, r.x0 + kCharAX + 78, y - 18, r.x0 + kCharAX + 132, y + 4,
-                                   m_loc.Get(std::string("name_") + kSpecialKeys[i]),
-                                   m_style.windowText, 0);
-    }
-
-    // The status column, `BuildCharacterStatComparisonRows @00460e90` loop 1:
-    // nine rows at x 170..288, y = 0x2F, pitch 11, the first of which is hit
-    // points formatted "%d/%d".
-    m_style.normal.DrawAligned(c, r.x0 + 170, r.y0 + kStatusY0, r.x0 + 288,
-                               r.y0 + kStatusY0 + 10,
-                               m_loc.Get("name_maxHitPoints") + "  " +
-                                   Fmt("%d/%d", e.hp, e.maxHp),
-                               m_style.buttonText, 0);
-    // The derived block, loop 2: twelve rows at x 170..288, y = 0xAE, pitch 11,
-    // value column at +0x57, formatted "%d" or "%d%%" by the flag table.
-    // MILESTONE 21: each of the twelve is now a field the sheet CARRIES, summed
-    // by `Attributes::Derive` out of `Attributes::InitCopyAttributes @006080c0`
-    // and `Attributes::SumFinalAttributes @006088d0`, rather than the
-    // SPECIAL-derived term recomputed here -- so the race prototype's own
-    // contribution (a mutant's +6 bonus damage, a ghoul's +40 radiation
-    // resistance) and the armour's now show, which is what the original draws.
-    const int32_t derived[12] = {a.armorClass,
-                                 a.meleeDamage,
-                                 a.bonusDamage,
-                                 a.resist[kDmgNormal],
-                                 a.poisonResist,
-                                 a.radResist,
-                                 a.maxActionPoints,
-                                 a.maxCarryWeight,
-                                 a.healRate,
-                                 a.criticalChance,
-                                 a.skillPerLevel,
-                                 a.levelsPerPerk};
-    for (int32_t i = 0; i < 12; ++i) {
-        const int32_t y = r.y0 + kDerivedY0 + i * kDerivedPitch;
-        m_style.normal.DrawAligned(c, r.x0 + 170, y, r.x0 + 170 + 0x57, y + 10,
-                                   m_loc.Get(std::string("short_") + kDerivedKeys[i]),
-                                   m_style.windowText, 0);
-        m_style.normal.DrawAligned(c, r.x0 + 170 + 0x57, y, r.x0 + 288, y + 10,
-                                   kDerivedPercent[i] ? Fmt("%d%%", derived[i])
-                                                      : Fmt("%d", derived[i]),
-                                   m_style.buttonText, 1);
-    }
-
-    // The skills, `CreateSkillSelectionButtons @004624c0`: header at
-    // (SX+0x19, 0x24), then eighteen rows from y = 0x44 with pitch 10, the tag
-    // checkbox at (SX+8, y) and the name at (SX+0x28, y)-(SX+0x113, y+10) with
-    // its value in a column at +0x102.
-    m_style.large.DrawAligned(c, r.x0 + kCharSX + 25, r.y0 + 36, r.x0 + kCharSX + 153, r.y0 + 63,
-                              m_loc.Get("name_skills"), m_style.buttonText, 0);
-    for (int32_t i = 0; i < 18; ++i) {
-        const int32_t y = r.y0 + kSkillY0 + i * kSkillPitch;
-        if (a.tagged[i]) c->Blit(*Res()->Image("gui/btn/tag_dn.zar"), r.x0 + kCharSX + 8, y);
-        else c->Blit(*Res()->Image("gui/btn/tag_up.zar"), r.x0 + kCharSX + 8, y);
-        m_style.normal.DrawAligned(c, r.x0 + kCharSX + 40, y, r.x0 + kCharSX + 0x102, y + 10,
-                                   m_loc.Get(std::string("name_") + kSkillKeys[i]),
-                                   a.tagged[i] ? m_style.buttonText : m_style.windowText, 0);
-        // The value column: `+0x102` is a tab stop inside the row rect, not a
-        // separate widget, so the number is right-aligned at the row's own
-        // right edge (SX + 0x113).
-        m_style.normal.DrawAligned(c, r.x0 + kCharSX + 40, y, r.x0 + kCharSX + 0x113, y + 10,
-                                   Fmt("%d%%", a.skills[i]), m_style.buttonText, 1);
-    }
-
-    // The name / level strip and the portrait, `RefreshPortraitAndDisplayName
-    // @0045d690` and the (0x296, ...) column of CreateNameAgeSexRaceButtons.
-    m_style.large.DrawAligned(c, r.x0 + 620, r.y0 + 10, r.x0 + 795, r.y0 + 40, e.ShownName(),
-                              m_style.buttonText, 2);
-    {
-        const std::string key = e.displayName.empty() ? std::string("no_char") : e.displayName;
-        const Art* p = Res()->Image("gui/char/" + key + ".zar");
-        if (!p->ok) p = Res()->Image("gui/char/no_char.zar");
-        if (p->ok) BlitPortraitCrt(c, *p, r.x0 + 662 - p->w / 2, r.y0 + 60, p->w, p->h);
-    }
-    if (!e.rank.empty()) {
-        const Art* rank = Res()->Image("gui/rank/" + e.rank + ".zar");
-        if (rank->ok) c->Blit(*rank, r.x0 + 700, r.y0 + 170);
-        m_style.normal.DrawAligned(c, r.x0 + 610, r.y0 + 175, r.x0 + 695, r.y0 + 190,
-                                   m_loc.Get("name_rank") + ": " + e.rank, m_style.windowText, 1);
-    }
-    // The three level rows, rects (22, 275/286/297)-(142, ...): the level off
-    // the experience ladder, the experience, and the next level's threshold.
-    static const char* const kLevelKeys[3] = {"name_level", "name_experience", "name_nextLevel"};
-    const int level = LevelForExperience(e.attr.experience);
-    const int32_t levelValues[3] = {level, e.attr.experience, ExperienceForLevel(level + 1)};
-    for (int32_t i = 0; i < 3; ++i) {
-        const int32_t y = r.y0 + 275 + i * 11;
-        m_style.normal.DrawAligned(c, r.x0 + 22, y, r.x0 + 100, y + 10, m_loc.Get(kLevelKeys[i]),
-                                   m_style.windowText, 0);
-        m_style.normal.DrawAligned(c, r.x0 + 100, y, r.x0 + 142, y + 10,
-                                   std::to_string(levelValues[i]), m_style.buttonText, 1);
-    }
-    // `genericGui_done` at (320, 442).
-    m_style.medium.DrawAligned(c, r.x0 + 320, r.y0 + 442, r.x0 + 450, r.y0 + 466,
-                               m_loc.Get("genericGui_done"), m_style.bosText, 0);
+    m_charScreen.SetYear(ft::WorldTime::FromGameClock(scene->GameTimeMs()).year);
+    m_charScreen.Follow(scene);
+    m_charScreen.Draw(scene, c, r.x0, r.y0);
     c->SetClip(0, 0, m_W, m_H);
 }
 
@@ -1929,6 +1787,7 @@ bool Ui::MouseMove(int32_t x, int32_t y) {
     m_mouseX = x;
     m_mouseY = y;
     m_hoverTab = -1;
+    if (m_screen == UiScreen::Character) m_charScreen.MouseMove(x, y);
     const int32_t bx = BarX(), by = BarY();
     if (y >= by && y < by + kBarH) {
         for (int32_t k = 0; k < 6; ++k) {
@@ -2012,6 +1871,11 @@ bool Ui::MouseDown(Scene* scene, int32_t x, int32_t y, bool right) {
             scene->Script().DismissWorldText();
             return true;
         }
+    }
+
+    if (m_screen == UiScreen::Character && !inBar) {
+        if (!right) m_charScreen.MouseDown(x, y);
+        return true;
     }
 
     // MILESTONE 18: the skilldex's eight entries, which had no click handler
@@ -2171,6 +2035,11 @@ bool Ui::MouseUp(Scene* scene, int32_t x, int32_t y, bool right) {
     m_mouseX = x;
     m_mouseY = y;
     m_scrollDrag = -1;
+    if (m_screen == UiScreen::Character && !right && !m_drag.pressed &&
+        m_charScreen.MouseUp(scene, x, y, m_shift, m_ctrl)) {
+        SetScreen(UiScreen::None);
+        return true;
+    }
     if (right || !m_drag.pressed) {
         m_drag.pressed = false;
         m_drag.active = false;
@@ -2675,7 +2544,7 @@ std::string Ui::TraceLayout() const {
 //     the rest.
 // ===========================================================================
 
-std::vector<std::string> Ui::Wrap(const Font& f, const std::string& s, int32_t width) const {
+std::vector<std::string> Ui::Wrap(const Font& f, const std::string& s, int32_t width) {
     std::vector<std::string> out;
     std::string line, word;
     auto flush = [&]() {

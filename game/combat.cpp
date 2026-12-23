@@ -36,6 +36,12 @@ void ValueTierAndRemainder(int32_t v, int32_t* tier, int32_t* remainder) {
 }
 }  // namespace
 
+int32_t SkillStepCost(int32_t value) {
+    int32_t tier = 1, remainder = 0;
+    ValueTierAndRemainder(value, &tier, &remainder);
+    return tier;
+}
+
 int SpendSkillPointsOnSkill(Attributes* a, int skill, int points) {
     if (skill < 0 || skill >= kSkillCount) return points;
     const bool tag = a->tagged[skill];
@@ -621,6 +627,38 @@ void Attributes::AddDelta(const Attributes& d, float multiplier, int sign) {
 
 namespace {
 
+// The numbers of a binary `<attribs>` sheet.  Indices 62 to 75 are the bytes of
+// the tags and the optional traits, 38 is `camoflage` and 187 on the
+// addictions; of those the port has only psycho's.
+constexpr size_t kAttribsInts = 197;
+
+// Calls `fn(index, number)` for each number of a sheet, in that order.
+template <typename Sheet, typename Fn>
+void ForEachNumber(Sheet& s, Fn fn) {
+    size_t i = 0;
+    for (auto* n : {&s.strength, &s.perception, &s.endurance, &s.charisma, &s.intelligence,
+                    &s.agility, &s.luck, &s.experience, &s.skillPoints, &s.tagsAvailable,
+                    &s.statsAvailable, &s.perksToTake, &s.rank, &s.reputation, &s.age, &s.bonusAc,
+                    &s.sex, &s.raceIndex, &s.maxHitPointsBonus, &s.maxCarryWeight,
+                    &s.maxActionPointsBonus, &s.radResist, &s.poisonResist, &s.armorClass,
+                    &s.criticalChance, &s.fallover}) {
+        fn(i++, *n);
+    }
+    for (auto& n : s.thresh) fn(i++, n);
+    for (auto& n : s.resist) fn(i++, n);
+    i = 39;
+    for (auto* n : {&s.healRate, &s.meleeDamage, &s.bonusDamage, &s.skillPerLevel,
+                    &s.levelsPerPerk}) {
+        fn(i++, *n);
+    }
+    for (auto& n : s.skills) fn(i++, n);
+    i = 76;
+    for (auto& n : s.perks) fn(i++, n);
+    fn(190, s.psychoAddiction);
+}
+
+}  // namespace
+
 // The binary `<attribs>` v3 payload: the token, then 197 little-endian int32,
 // then a run of single bytes for the boolean traits/tags.  The index map is the
 // one the data survey established by pairing binary files against the named
@@ -633,7 +671,7 @@ namespace {
 // 0x008a42d0.  prefab1.ent (Mick) is the check: its bytes are 0, 4, 5 and 45,
 // which reads as tagged smallGuns / meleeWeapons / throwing plus `Human`
 // (45 - 18 = 27), and Human is what makes his 37 hit points come out.
-bool ReadAttribsBinary(const std::vector<uint8_t>& payload, Attributes* out, bool additive) {
+bool ReadAttribs(const std::vector<uint8_t>& payload, Attributes* out, bool additive) {
     // The payload is `i32 innerLen` then "<attribs>\0" "3\0" then the ints.
     size_t p = 0;
     if (payload.size() < 8) return false;
@@ -651,47 +689,12 @@ bool ReadAttribsBinary(const std::vector<uint8_t>& payload, Attributes* out, boo
     p = found + tokLen + 1;         // past "<attribs>\0"
     while (p < payload.size() && payload[p] != '\0') ++p;   // the version string
     ++p;
-    if (p + 197 * 4 > payload.size()) return false;
+    if (p + kAttribsInts * 4 > payload.size()) return false;
     const uint8_t* v = payload.data() + p;
-    auto get = [&](int i) { return Int32LE(v + i * 4); };
-    auto put = [&](int32_t& dst, int32_t val) { dst = additive ? dst + val : val; };
-
-    if (!additive) {
-        out->strength = get(0);  out->perception = get(1);  out->endurance = get(2);
-        out->charisma = get(3);  out->intelligence = get(4); out->agility = get(5);
-        out->luck = get(6);
-    } else {
-        out->strength += get(0);  out->perception += get(1);  out->endurance += get(2);
-        out->charisma += get(3);  out->intelligence += get(4); out->agility += get(5);
-        out->luck += get(6);
-    }
-    put(out->experience, get(7));
-    put(out->skillPoints, get(8));
-    put(out->perksToTake, get(11));
-    put(out->bonusAc, get(15));
-    put(out->raceIndex, get(17));
-    put(out->maxHitPointsBonus, get(18));
-    put(out->maxCarryWeight, get(19));
-    put(out->maxActionPointsBonus, get(20));
-    put(out->radResist, get(21));
-    put(out->poisonResist, get(22));
-    put(out->armorClass, get(23));
-    put(out->criticalChance, get(24));
-    put(out->fallover, get(25));
-    put(out->healRate, get(39));
-    put(out->meleeDamage, get(40));
-    put(out->bonusDamage, get(41));
-    put(out->skillPerLevel, get(42));
-    put(out->levelsPerPerk, get(43));
-    static const int kThreshIdx[kDamageTypeCount] = {26, 27, 28, 29, 30, 31};
-    static const int kResistIdx[kDamageTypeCount] = {32, 33, 34, 35, 36, 37};
-    for (int i = 0; i < kDamageTypeCount; ++i) {
-        put(out->thresh[i], get(kThreshIdx[i]));
-        put(out->resist[i], get(kResistIdx[i]));
-    }
-    for (int i = 0; i < kSkillCount; ++i) {
-        put(out->skills[i], get(44 + i));
-    }
+    ForEachNumber(*out, [&](size_t i, int32_t& n) {
+        const int32_t stored = Int32LE(v + i * 4);
+        n = additive ? n + stored : stored;
+    });
     // The 18 tag booleans are the single bytes at payload offset 248, and the
     // 38 OTraits follow them at 266.
     const size_t tagBase = p + 248;
@@ -706,11 +709,38 @@ bool ReadAttribsBinary(const std::vector<uint8_t>& payload, Attributes* out, boo
             out->otrait[i] = true;
         }
     }
-    // Then the perks' ranks, as int32 again: 111 of them, the last ten unused.
-    for (int i = 0; i < kPerkCount; ++i) put(out->perks[i], get(76 + i));
-    put(out->psychoAddiction, get(190));
     return true;
 }
+
+std::vector<uint8_t> WriteAttribs(const Attributes& a) {
+    static const char kHead[] = "<attribs>\0" "3";    // each string with its NUL
+    const size_t body = sizeof(kHead) + kAttribsInts * 4;
+    std::vector<uint8_t> out(4 + body, 0);
+    auto put = [&out](size_t at, int32_t n) {
+        const uint32_t u = static_cast<uint32_t>(n);
+        for (size_t k = 0; k < 4; ++k) out[at + k] = static_cast<uint8_t>(u >> (8 * k));
+    };
+    put(0, static_cast<int32_t>(body));
+    std::memcpy(&out[4], kHead, sizeof(kHead));
+    const size_t ints = 4 + sizeof(kHead);
+    ForEachNumber(a, [&](size_t i, const int32_t& n) { put(ints + i * 4, n); });
+    for (size_t i = 0; i < kSkillCount; ++i) out[ints + 248 + i] = a.tagged[i] ? 1 : 0;
+    for (size_t i = 0; i < kOTraitCount; ++i) {
+        out[ints + 248 + kSkillCount + i] = a.otrait[i] ? 1 : 0;
+    }
+    return out;
+}
+
+void AddSheet(Attributes* a, const Attributes& b, int sign) {
+    int32_t add[kAttribsInts] = {0};
+    ForEachNumber(b, [&](size_t i, const int32_t& n) { add[i] = n * sign; });
+    ForEachNumber(*a, [&](size_t i, int32_t& n) { n += add[i]; });
+    a->levSincePerk += b.levSincePerk * sign;
+    a->maxHitPoints += b.maxHitPoints * sign;
+    a->maxActionPoints += b.maxActionPoints * sign;
+}
+
+namespace {
 
 // The named encoding: child `<esh>` blocks.
 void ReadNamedInt(const Esh& e, const char* name, int32_t* dst, bool additive) {
@@ -731,7 +761,7 @@ bool ReadAttributes(const Esh& block, Attributes* out, bool additive) {
     ReadNamedInt(block, "levSincePerk", &out->levSincePerk, additive);
     const ft::EshProp* bin = block.Find("esbin");
     if (bin != nullptr && !bin->payload.empty()) {
-        if (ReadAttribsBinary(bin->payload, out, additive)) return true;
+        if (ReadAttribs(bin->payload, out, additive)) return true;
     }
 
     std::string err;
@@ -781,7 +811,13 @@ bool ReadAttributes(const Esh& block, Attributes* out, bool additive) {
         ReadNamedInt(sub, "race", &out->raceIndex, additive);
         ReadNamedInt(sub, "experience", &out->experience, additive);
         ReadNamedInt(sub, "skillPoints", &out->skillPoints, additive);
+        ReadNamedInt(sub, "tagsAvailable", &out->tagsAvailable, additive);
+        ReadNamedInt(sub, "statsAvailable", &out->statsAvailable, additive);
         ReadNamedInt(sub, "perksToTake", &out->perksToTake, additive);
+        ReadNamedInt(sub, "rank", &out->rank, additive);
+        ReadNamedInt(sub, "reputation", &out->reputation, additive);
+        ReadNamedInt(sub, "age", &out->age, additive);
+        ReadNamedInt(sub, "sex", &out->sex, additive);
     }
     if (block.GetNested("OTraits", &sub, &err)) {
         any = true;

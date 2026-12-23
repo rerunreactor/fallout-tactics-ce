@@ -119,18 +119,23 @@ The function that computes the depth key isn't recovered. We use `7 × (x + z) �
 | u32, then that many strings | discarded | Only before version 2. |
 | u16 | `slotCount` | Including slot 0, which is reserved. |
 | u16 | live count | Only after version 2. The number of occupied slots, used for the progress bar. |
-| u16 | unknown | Stored by the game at `World+0x74f`. Its use is unknown. |
+| u16 | first empty slot | `World+0x74f`; 0 when every slot is taken. |
 
 Then, for each slot from 1 to `slotCount` − 1:
 
 | Type | Field | Notes |
 |---|---|---|
-| u16 | id A | Meaning unknown. |
+| u16 | next empty slot | 0 in an occupied slot and in the last empty one. |
 | u16 | sequence number | References to this slot must match it. |
 | u16 | class index | `0xFFFF` means the slot is empty. |
 | `<esh>` | properties | Only when the slot is occupied. See [ent-esh.md](ent-esh.md). |
 
 This framing comes from the data: the function that reads each record wasn't available. It holds for every shipped map. The number of occupied slots equals the live count, and the last slot ends exactly where `<world_zone>` begins.
+
+The empty slots form a list, which starts at the header's first empty slot and covers every empty slot in all 103 campaign maps:
+
+- **Taking a slot** (`World::AllocateEntityRecordSlot@004e50c0`) uses the first of the list. When the list is empty, the table grows to twice its size, or to 1000 slots if that's more.
+- **Freeing a slot** (`ReleasePooledSlot@004e5270`) raises its sequence number by one, so old references no longer match, and puts it at the front of the list.
 
 Versions above 3 take a different path in the original, which isn't documented.
 

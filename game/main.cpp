@@ -906,6 +906,15 @@ void RunOrders() {
             const bool ok = g.scenep->SetHitPoints(idx, hp);
             std::printf("frame %lld: hurt %d -> %d hp: %s\n", (long long)g.frameNo, idx, hp,
                         ok ? "ok" : "no such entity");
+        } else if (what == "xp") {
+            // "<entity>,<amount>" -- experience, to try a level-up with.
+            const size_t comma = arg.find(',');
+            const int32_t idx = static_cast<int32_t>(std::atoll(arg.c_str()));
+            const int32_t n = comma == std::string::npos ? 0 : std::atoi(arg.c_str() + comma + 1);
+            const bool ok = idx >= 0 && static_cast<size_t>(idx) < g.scenep->Entities().size();
+            if (ok) g.scenep->GrantExperience(idx, n, true);
+            std::printf("frame %lld: xp %d + %d: %s\n", (long long)g.frameNo, idx, n,
+                        ok ? "ok" : "no such entity");
         } else if (what == "cursor") {
             // MILESTONE 18's verification hook: put the pointer over entity
             // `i`'s drawn rect (or a screen point "x,y") and report which
@@ -1305,6 +1314,21 @@ void BringChems(const RosterMember& m, int32_t entity) {
     }
 }
 
+// Give a squad entity, built from its `.ent`, the sheet its roster member has by
+// now.  A member who hasn't been on a mission yet, or comes from a save made
+// before the roster kept sheets, only has the experience to grant again:
+// without Swift Learner's bonus, which it had when it was earned.
+void ApplyRosterSheet(int32_t index, const RosterMember& m) {
+    if (m.hasSheet) {
+        g.scenep->SetBaseSheet(index, m.sheet);
+        return;
+    }
+    LiveEntity& e = g.scenep->EntitiesMut()[static_cast<size_t>(index)];
+    g.scenep->GrantExperience(index, m.xp - e.attr.experience, false);
+    e.xp = e.attr.experience;
+    e.level = game::LevelForExperience(e.attr.experience);
+}
+
 // Copy the roster's carried state onto the entities the map just spawned.
 void ApplyRosterToScene() {
     const std::vector<std::string> deployed = g.camp.DeployedPaths();
@@ -1314,12 +1338,7 @@ void ApplyRosterToScene() {
         LiveEntity& e = ents[static_cast<size_t>(squad[i])];
         for (RosterMember& m : g.camp.roster) {
             if (m.entPath != deployed[i] || !m.inSquad) continue;
-            // The member's sheet comes from its `.ent`; the experience earned
-            // since is granted again here, without Swift Learner's bonus,
-            // which it already had when it was earned.
-            g.scenep->GrantExperience(squad[i], m.xp - e.attr.experience, false);
-            e.xp = e.attr.experience;
-            e.level = game::LevelForExperience(e.attr.experience);
+            ApplyRosterSheet(squad[i], m);
             BringChems(m, squad[i]);
             if (m.maxHp > 0) {
                 e.hp = std::max(1, std::min(m.hp, e.maxHp));
@@ -1345,26 +1364,32 @@ void ApplyRosterToScene() {
 }
 
 // A restored mission brings the squad back out of its world save, with their
-// positions, hands and armour.  That save keeps only each actor's current hit
-// and action points (`Scene::WriteWorldSave`), so each member's experience,
-// and the levels it bought, comes back from the roster, as at a mission's
-// start, and so does the backpack.  The roster was harvested from the scene
-// when the save was made.  The hit points the member had then stand: the
-// grant raises them with each level, and the loader caps them at the
-// unlevelled maximum.
+// positions and what they wear and carry.  That save keeps only each actor's
+// current hit and action points (`Scene::WriteWorldSave`), so each member's
+// sheet comes back from the roster, as at a mission's start, and so does the
+// pack of a save older than version 8.  The roster was harvested from the scene
+// when the save was made.  The hit points the member had then stand: the loader
+// caps them at the maximum of the `.ent`'s own sheet.
 void ApplyRosterToRestoredSquad() {
     std::vector<LiveEntity>& ents = g.scenep->EntitiesMut();
+    // The world has the squad in the order of its entities, the roster in the
+    // order it was deployed.
+    std::vector<int32_t> squad = g.scenep->Squad();
+    std::stable_sort(squad.begin(), squad.end(), [&](int32_t a, int32_t b) {
+        const RosterMember* ma = RosterMemberFor(ents[static_cast<size_t>(a)]);
+        const RosterMember* mb = RosterMemberFor(ents[static_cast<size_t>(b)]);
+        return ma != nullptr && (mb == nullptr || ma < mb);
+    });
+    g.scenep->SetSquad(std::move(squad));
     for (const int32_t idx : g.scenep->Squad()) {
         LiveEntity& e = ents[static_cast<size_t>(idx)];
         const RosterMember* m = RosterMemberFor(e);
         if (m == nullptr) continue;
-        if (m->xp > e.attr.experience) {
-            g.scenep->GrantExperience(idx, m->xp - e.attr.experience, false);
-        }
-        e.xp = e.attr.experience;
-        e.level = game::LevelForExperience(e.attr.experience);
+        ApplyRosterSheet(idx, *m);
         BringChems(*m, idx);
         if (!e.dead && m->hp > 0) e.hp = std::min(m->hp, e.maxHp);
+        if (g.camp.packsSaved) continue;
+        e.inventory.clear();
         std::string why;
         for (const RosterItem& it : m->inventory) {
             g.scenep->GiveItemByPath(idx, it.entPath, -1, it.count, &why, it.tagName);
@@ -1386,6 +1411,8 @@ void HarvestSquadIntoRoster() {
         m.maxHp = e.maxHp;
         m.dead = e.dead;
         m.xp = e.attr.experience;
+        m.sheet = e.base;
+        m.hasSheet = true;
         m.displayName = e.displayName;
         m.rank = e.rank;
         m.hand1 = e.Hand(0).valid ? e.Hand(0).path : std::string();
@@ -1957,6 +1984,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     saveWorld.swap(g.pendingSaveWorld);
     if (restoring) {
         opt.saveWorld = &saveWorld;
+        opt.savedPacks = g.camp.packsSaved;
     } else {
         opt.squad = g.camp.DeployedPaths();
         opt.campaignStart = true;
@@ -2876,6 +2904,25 @@ void RunCamScript() {
                                 e.action.c_str(), e.isLocked ? " locked" : "",
                                 e.activeState ? " on" : "", e.broken ? " broken" : "");
                 }
+                for (size_t k = 0; k < es.size(); ++k) {
+                    const LiveEntity& e = es[k];
+                    if (!e.isActor && !e.isContainer) continue;
+                    std::string line;
+                    for (int h = 0; h < 2; ++h) {
+                        if (!e.Hand(h).valid || e.HandUnarmed(h)) continue;
+                        line += " hand" + std::to_string(h + 1) + "=" + e.Hand(h).path + ":" +
+                                std::to_string(e.HandAmmo(h));
+                    }
+                    if (!e.armour.path.empty()) line += " armour=" + e.armour.path;
+                    for (const LiveEntity::InvItem& it : e.inventory) {
+                        line += " " + it.entPath + "x" + std::to_string(it.count);
+                        if (it.usesLeft > 0) line += "/" + std::to_string(it.usesLeft);
+                        if (!it.tagName.empty()) line += "(" + it.tagName + ")";
+                    }
+                    if (line.empty()) continue;
+                    std::printf("STATE carries %zu%s%s\n", k, e.dead ? " dead" : "",
+                                line.c_str());
+                }
             }
         } else if (verb == "encounters") {
             // `ActionSetRandomEncounterEnabled::Vtable15 @0068a770` sets the
@@ -3652,6 +3699,7 @@ void Usage() {
                  "  --give N:i,<ent path>[,count]          put an item in i's pack   [test]\n"
                  "  --equip N:i,<ent path>                 put a weapon in i's hand  [test]\n"
                  "  --hurt N:i,<hp>                        set i's hit points        [test]\n"
+                 "  --xp N:i,<amount>                      give i experience         [test]\n"
                  "  --cursor N:i | N:x,y                   name the cursor over an entity\n"
                  "  --loot-take N:i / --loot-put N:i       move a row between the loot halves\n"
                  "  --use-item N:e,i                       e eats, drinks or takes pack item i\n"
@@ -3951,7 +3999,8 @@ static int RunGame(int argc, char** argv) {
             const std::string verb = (a == "--seed-at") ? "seed" : a.substr(2);
             g.orders.push_back(v.substr(0, c + 1) + verb + ":" + v.substr(c + 1));
         } else if (a == "--talk" || a == "--skill" || a == "--give" || a == "--equip" ||
-                   a == "--hurt" || a == "--cursor") {
+                   a == "--hurt" || a == "--cursor" ||
+                   a == "--xp") {
             const std::string v = next(a.c_str());
             const size_t c = v.find(':');
             if (c == std::string::npos) {
