@@ -190,10 +190,9 @@ Map entities never embed their parts. An actor's weapons, armour and inventory, 
 | Inventory | `ILink0`, `ILink1`, … (the items), with `IListSz` (int) holding the count |
 | Weapon | `Ammo` (the loaded rounds; their `Count` is the number left) |
 
-An actor can also carry `<slot>_override` booleans:
+The three worn slots each have a twin, `Hand1_`, `Hand2_` and `Armour_`, and a boolean, `Hand1_override` and so on. When an actor of a map appears with the boolean set, the game destroys what the slot refers to and moves the twin's reference into it, even when that's 0, so the actor has nothing there (`Actor::InitEntityAfterSpawn@0056b9c0`). With the boolean clear, the twin is ignored. None of this happens when a saved game loads.
 
-- the referenced armour is worn only when `Armour_override` is clear;
-- `Hand1_override` plays the same role for the weapon.
+A hand can refer to something that isn't a weapon, such as a drink. Anything that can't be picked up is destroyed ("invalid slot item").
 
 ### Spawn points
 
