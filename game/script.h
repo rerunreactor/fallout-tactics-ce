@@ -271,6 +271,15 @@ struct FloatingText {
 
 enum class MissionEnd { None, WorldMap, FailScreen, DeathScreen };
 
+// One of the actions that change the campaign rather than the mission. `name` is
+// a mission's name key, or a tag of campaign.txt's recruit and stock rows.
+struct CampaignRequest {
+    enum Kind { SetMissionState, OpenMission, CompleteMission, RecruitTag, StockTag };
+    Kind kind;
+    std::string name;
+    int32_t state;   // SetMissionState: 0 Covered, 1 UnCovered, 2 Visited
+};
+
 // ---------------------------------------------------------------------------
 // The engine.
 // ---------------------------------------------------------------------------
@@ -373,13 +382,10 @@ public:
     // Experience from kills, for the same total.
     void AddKillExperience(int32_t amount) { m_experience += amount; }
     bool MissionComplete() const { return m_missionComplete; }
-    // MILESTONE 12: `ActionSetMissionState`'s requests, queued for the
-    // campaign layer to apply to its own CoreMission vector.  The pair is
-    // (mission name key, the 0/1/2 the action's `State` enum resolves to).
-    const std::vector<std::pair<std::string, int32_t>>& MissionStateRequests() const {
-        return m_missionState;
-    }
-    void ClearMissionStateRequests() { m_missionState.clear(); }
+    // What the script asked of the campaign, in order, for the campaign layer
+    // to apply.
+    const std::vector<CampaignRequest>& CampaignRequests() const { return m_campaign; }
+    void ClearCampaignRequests() { m_campaign.clear(); }
     const std::string& MissionCompleteKey() const { return m_missionCompleteKey; }
 
     // Mission variables and the campaign CVARs, both `map<string,string>`
@@ -484,7 +490,7 @@ private:
     bool m_missionComplete = false;
     int32_t m_reputation = 0, m_experience = 0;
     int32_t m_carriedReputation = 0;
-    std::vector<std::pair<std::string, int32_t>> m_missionState;
+    std::vector<CampaignRequest> m_campaign;
     MissionEnd m_end = MissionEnd::None;
     float m_realtime = 0.0f;
 };

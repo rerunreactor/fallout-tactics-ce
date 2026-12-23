@@ -741,8 +741,8 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
     };
 
     // The mission markers.  A `Covered` location is not drawn at all, which is
-    // what the state name means; `UnCovered` is a live objective and `Visited`
-    // one you have already been to.
+    // what the state name means. `Visited` is the state of every mission a script
+    // has opened, whether the squad has been there or not.
     const Art* locSmall = m_ui->Resources()->Image("gui/misc/worldm/location10.zar");
     const Art* locBig = m_ui->Resources()->Image("gui/misc/worldm/location20.zar");
     for (size_t i = 0; i < s.cores.size(); ++i) {
@@ -758,8 +758,12 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
             const uint32_t col = m.isBunker ? 0x00C0FF : 0xFFC000;
             c->Fill(px - 4, py - 4, px + 4, py + 4, col);
         }
-        st.lite.Draw(c, px + 8, py - st.lite.Height() / 2, m_ui->Strings().Get(m.nameKey),
-                     m.state == MissionState::Visited ? st.windowText : st.selectionFill);
+        // `RenderWorldView @006bbb00`: an UnCovered place is named "unknown". The
+        // name is green, and grey (0.8) once the mission is complete.
+        st.lite.Draw(c, px + 8, py - st.lite.Height() / 2,
+                     m_ui->Strings().Get(m.state == MissionState::UnCovered ? "mission_unknown"
+                                                                            : m.nameKey),
+                     s.MissionCompleted(m.nameKey) ? 0xCCCCCC : 0x00FF00);
         Hot hot;
         hot.r[0] = px - 12;
         hot.r[1] = py - 12;

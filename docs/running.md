@@ -258,6 +258,7 @@ The `--cam` verbs:
 | `quartermaster` | Run the quartermaster's issue. |
 | `travel:<location key>` or `travel:x,y` | Travel on the world map. |
 | `encounters:on\|off` | Turn random encounters on or off. |
+| `var:<name>=<value>` | Set a campaign variable, for example `var:CVAR_M01_COMPLETE=TRUE`. The bunkers' scripts read them. |
 | `enter[:<key>]`, `exit` | Enter a mission (the one under the squad if no key is given); leave the mission. |
 | `brief:<mission>`, `debrief:<key,key,...>` | Open a briefing or a debrief. |
 | `pip:<0-4>`, `pipscroll:<n>` | Pick a Pip-Boy tab; scroll it. |

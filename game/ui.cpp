@@ -548,6 +548,18 @@ bool Style::Load(ResourceRoot* res, std::string* errorOut) {
 // run over many lines and contains literal "\n" escapes for the paragraph
 // breaks.  The shipped `MIS_01_Speech.txt` writes the debrief paragraphs that
 // way.
+std::string Locale::MissionBriefing() const {
+    const std::pair<const std::string, std::string>* first = nullptr;
+    for (const auto& kv : m_map) {
+        if (kv.first.find("MISSION_") == std::string::npos ||
+            kv.first.find("_BRIEF") == std::string::npos) {
+            continue;
+        }
+        if (first == nullptr || kv.first < first->first) first = &kv;
+    }
+    return first == nullptr ? std::string() : first->second;
+}
+
 void Locale::LoadMissionFile(const std::string& path) {
     std::vector<uint8_t> file;
     std::string err;
