@@ -40,6 +40,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - Also ported:
   - critical chance and critical effects, and the single-player rule that spares the squad: no critical lands on a target without a BaseAI while the world clock reads under three game days, which is all of a mission in practice;
   - weapon modes: a weapon starts in its strongest mode when it's equipped, which for an automatic one is the burst. Enemies choose again every two seconds, and drop to single shots with fewer than 10 spare rounds or when a burst would hit more friend than foe;
+  - both hands: an attack comes from the selected one, and each hand's weapon keeps its own rounds, in saves too;
   - burst and spray allotment;
   - the shotgun cone's range multiplier;
   - blasts: grenades, rockets and the other weapons with a damage radius hit everyone within it, the thrower included, and each target rolls its own chance. A missed throw or rocket still explodes, off target;

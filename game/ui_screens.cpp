@@ -807,7 +807,8 @@ bool Ui::DrawItemIcon(Scene* scene, Canvas* c, const std::string& spritePath, bo
 void Ui::DrawHandSlot(Scene* scene, Canvas* c, int32_t index, int32_t x, int32_t y,
                       int32_t hand) {
     const LiveEntity& e = scene->Entities()[static_cast<size_t>(index)];
-    const WeaponDef& w = hand == 0 ? e.weapon : e.weapon2;
+    const WeaponDef& w = e.Hand(hand);
+    const int32_t rounds = e.HandAmmo(hand);
     const bool active = e.handSelected == hand;
 
     const Art* base = Res()->Image(hand == 0 ? "gui/btn/lhand_up.zar" : "gui/btn/rhand_up.zar");
@@ -852,7 +853,7 @@ void Ui::DrawHandSlot(Scene* scene, Canvas* c, int32_t index, int32_t x, int32_t
     }
 
     // `desc_noammo` ("RELOAD"), rect (4, 27)-(134, 43), centre-justified.
-    if (w.magazine > 0 && e.ammo <= 0) {
+    if (w.magazine > 0 && rounds <= 0) {
         m_style.medium.DrawAligned(c, x + kNoAmmoX0, y + kNoAmmoY0, x + kNoAmmoX1, y + kNoAmmoY1,
                                    m_loc.Get("desc_noammo"), 0xC00000u, 2);
     }
@@ -882,7 +883,7 @@ void Ui::DrawHandSlot(Scene* scene, Canvas* c, int32_t index, int32_t x, int32_t
     // The ammo bar: 39 iterations, two pixels wide at x 134 and 135, marching
     // from y = 44, one lit tick every second iteration -- twenty visible ticks.
     if (w.magazine > 0) {
-        const float frac = static_cast<float>(e.ammo) / static_cast<float>(w.magazine);
+        const float frac = static_cast<float>(rounds) / static_cast<float>(w.magazine);
         const int32_t ticks = static_cast<int32_t>(std::lround(frac * kAmmoBarTicks));
         for (int32_t i = 0; i < kAmmoBarTicks; ++i) {
             if ((i & 1) != 0) continue;
@@ -902,7 +903,7 @@ void Ui::DrawHandSlot(Scene* scene, Canvas* c, int32_t index, int32_t x, int32_t
         // `WIIBase::BuildItemTooltipText @00490360`: "%s<Cw>x%d<C_>" -- the
         // name, then a colour-shifted count.  The colour escapes are dropped.
         m_tooltip = ItemName(w.displayName);
-        if (w.magazine > 0) m_tooltip += Fmt("  %d/%d", e.ammo, w.magazine);
+        if (w.magazine > 0) m_tooltip += Fmt("  %d/%d", rounds, w.magazine);
         if (e.ammoReserve > 0) m_tooltip += Fmt(" x%d", e.ammoReserve);
     }
     (void)dim;
@@ -1293,17 +1294,11 @@ void Ui::DrawStats(Scene* scene, Canvas* c, int32_t x, int32_t y, const LiveEnti
     f.DrawAligned(c, x + 73, y + 106, x + 143, y + 116, Fmt("%d/%d", e.hp, e.maxHp), col, 1);
     rule(119);
 
-    const WeaponDef& held = e.handSelected == 1 ? e.weapon2 : e.weapon;
+    const WeaponDef& held = e.weapon;
     if (held.valid) {
         f.Draw(c, x + 2, y + 124, ItemName(held.displayName), col);
         int32_t lo = 0, hi = 0;
-        if (e.handSelected == 1) {
-            LiveEntity other = e;        // DamageBandOf reads the first hand
-            other.weapon = held;
-            scene->DamageBandOf(other, &lo, &hi, nullptr, nullptr);
-        } else {
-            scene->DamageBandOf(e, &lo, &hi, nullptr, nullptr);
-        }
+        scene->DamageBandOf(e, &lo, &hi, nullptr, nullptr);
         const WeaponMode* mode = held.Mode();
         f.Draw(c, x + 2, y + 134, Fmt("%s %d-%d", m_loc.Get("equipMenu_Dmg").c_str(), lo, hi), col);
         f.Draw(c, x + 82, y + 134,
@@ -2134,8 +2129,7 @@ bool Ui::MouseDown(Scene* scene, int32_t x, int32_t y, bool right) {
             m_drag.fromEntity = ent;
             m_drag.fromSlot = slot;
             const LiveEntity& e = scene->Entities()[static_cast<size_t>(ent)];
-            if (slot == 0) m_drag.label = ItemName(e.weapon.displayName);
-            else if (slot == 1) m_drag.label = ItemName(e.weapon2.displayName);
+            if (slot == 0 || slot == 1) m_drag.label = ItemName(e.Hand(slot).displayName);
             return true;
         }
     }
@@ -2380,8 +2374,7 @@ bool Ui::Equip(Scene* scene, int32_t entity, int32_t from, int32_t to) {
     const LiveEntity& e = scene->Entities()[static_cast<size_t>(entity)];
     std::string why;
     const bool full = to == 2 ? e.armour.valid
-                              : (to == 0 || to == 1) && !e.unarmedHand[to] &&
-                                    (to == 0 ? e.weapon.valid : e.weapon2.valid);
+                              : (to == 0 || to == 1) && !e.HandUnarmed(to) && e.Hand(to).valid;
     if (full && from >= 3) {
         // What is there goes to the pack first, but only for something that fits.
         const std::string cls = e.inventory[static_cast<size_t>(from - 3)].cls;

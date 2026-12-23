@@ -209,14 +209,14 @@ struct LiveEntity {
     // --- milestone 8: combat -------------------------------------------
     bool isCombatant = false;
     Attributes attr;
-    WeaponDef weapon;          // Hand1, the active slot
+    WeaponDef weapon;          // in the selected hand (see `handSelected`)
     ArmourDef armour;          // the Armour slot
     int32_t hp = 0, maxHp = 0;
     // `Actor+0x289` is a float and `Actor::AdjustAP @0056fcf0` clamps it with a
     // 0.05 deadband, so AP is a float here too.
     float ap = 0.0f;
     int32_t maxAp = 0;
-    int32_t ammo = 0;          // rounds in the magazine
+    int32_t ammo = 0;          // rounds in `weapon`'s magazine
     int32_t ammoReserve = 0;   // spare rounds, summed out of the Inventory block
     int32_t playerIndex = -1;  // the .mis Player_Index; the team, for hostility
     // The `.mis` "Tag Name" property, which is what every `<Trigger>` Unit
@@ -300,8 +300,22 @@ struct LiveEntity {
     // `Actor::GetIDOfEquippedItemInActiveSlot` returns; the game bar draws both
     // (`WGameBar::LayoutGameBarControls @0047f420` builds two `WIIHand`s), so
     // the second one is read here.  `handSelected` is Actor.ct_.handselected.
+    //
+    // `weapon`, `ammo` and `unarmedHand[0]` are the selected hand's, and
+    // `weapon2`, `ammo2` and `unarmedHand[1]` the other's, so nothing in
+    // combat has to ask which hand it is.  `Scene::SwapHands` exchanges them.
+    // Code that means hand one (0) or hand two (1) asks for it by number.
     WeaponDef weapon2;
+    int32_t ammo2 = 0;
     int32_t handSelected = 0;
+    WeaponDef& Hand(int32_t h) { return h == handSelected ? weapon : weapon2; }
+    const WeaponDef& Hand(int32_t h) const { return h == handSelected ? weapon : weapon2; }
+    int32_t& HandAmmo(int32_t h) { return h == handSelected ? ammo : ammo2; }
+    int32_t HandAmmo(int32_t h) const { return h == handSelected ? ammo : ammo2; }
+    bool& HandUnarmed(int32_t h) { return unarmedHand[h == handSelected ? 0 : 1]; }
+    bool HandUnarmed(int32_t h) const { return unarmedHand[h == handSelected ? 0 : 1]; }
+    // The attack an empty hand makes: hand one punches and hand two kicks.
+    const WeaponDef& BareHand(int32_t h) const { return h == 0 ? unarmedPunch : unarmedKick; }
     // One entry of the actor's `Inventory` block.  The container is a
     // doubly-linked circular list walked FORWARD from head->next by every
     // consumer in the dumps (`WIIHand::Update @004924b0`,
@@ -937,9 +951,7 @@ public:
     // Actor.ct_.handselected, which `WIIHand::Draw` greys the other hand by.
     bool SwapHands(int32_t index);
     // The active weapon of the selected hand.
-    const WeaponDef& ActiveWeapon(const LiveEntity& e) const {
-        return e.handSelected == 1 ? e.weapon2 : e.weapon;
-    }
+    const WeaponDef& ActiveWeapon(const LiveEntity& e) const { return e.weapon; }
     bool Reload(int32_t index);
 
     // --- milestone 10: mission scripting ---------------------------------
