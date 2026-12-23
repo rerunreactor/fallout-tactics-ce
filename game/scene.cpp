@@ -3670,28 +3670,30 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
     // is why a corpse had nothing to loot.  Following the references gives each
     // one the loadout the map actually placed.
     {
+        // `Actor::InitEntityAfterSpawn @0056b9c0`: a slot whose `_override` flag
+        // is set gives up what it holds for what its `_` twin names, be it
+        // nothing.  A saved game's slots stand as they were saved.
+        auto slotRef = [&](const std::string& slot, const EntityInstance** item) {
+            bool ov = false;
+            if (m_opt.saveWorld == nullptr) instance.GetBool(slot + "_override", &ov);
+            const std::string prop = ov ? slot + "_" : slot;
+            const EshProp* p = instance.Find(prop);
+            *item = ResolveRef(instance, prop);
+            return p != nullptr && p->type == kEshEntityRef;
+        };
         const EntityInstance* handRec[2] = {nullptr, nullptr};
-        auto refWeapon = [&](const char* a, const char* b, WeaponDef* out) {
-            const EntityInstance* r = ResolveRef(instance, a);
-            if (r == nullptr) r = ResolveRef(instance, b);
-            if (r == nullptr || r->className != "Weapon") return false;
-            handRec[out == &e.weapon ? 0 : 1] = r;
+        for (int h = 0; h < 2; ++h) {
+            const EntityInstance* r = nullptr;
+            if (!slotRef(h == 0 ? "Hand1" : "Hand2", &r)) continue;
+            // A drink or a drug can be held too; it's no weapon.
+            e.Hand(h) = WeaponDef();
+            if (r == nullptr || r->className != "Weapon") continue;
             LiveEntity::InvItem it;
             ReadItemInstance(*r, &it);
-            if (!it.weapon.valid) return false;
-            *out = it.weapon;
-            return true;
-        };
-        // The `_`-suffixed pair is the instance's override and wins when its
-        // `<slot>_override` boolean is set, which is `ApplyEntOverride`'s rule.
-        bool ov = false;
-        instance.GetBool("Hand1_override", &ov);
-        if (ov) refWeapon("Hand1_", "Hand1", &e.weapon);
-        else refWeapon("Hand1", "Hand1_", &e.weapon);
-        ov = false;
-        instance.GetBool("Hand2_override", &ov);
-        if (ov) refWeapon("Hand2_", "Hand2", &e.weapon2);
-        else refWeapon("Hand2", "Hand2_", &e.weapon2);
+            if (!it.weapon.valid) continue;
+            e.Hand(h) = it.weapon;
+            handRec[h] = r;
+        }
         // MILESTONE 22.  The rounds in a magazine are NOT a number on the
         // weapon: the loaded ammunition is its own entity, which the weapon's
         // `Ammo` slot refers to, and its `Count` is the round count.
@@ -3715,28 +3717,21 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
         // `Armour` reference -- which resolves to the real item entity --
         // carries the numbers.
         //
-        // And the reference is only worn when the instance does NOT set
-        // `Armour_override`.  That flag is the same one `Hand1_override` is
-        // for the weapons, and every actor in Brahmin Wood that carries it
-        // reads its bare agility in the original: the six `raider_06_infbas`,
-        // `raider_02_hth`, `raider_03_melee`, `raider_13_medic` (AC 7, 7, 7)
-        // and the raider leader, who has an `Armour_` of his own resolving to
-        // `raiderArmor2` and still logs AC 5.  The four `raider_06_infbas`
-        // instances that leave the flag clear are exactly the four the
-        // original logs at AC 11.
-        bool armourOverride = false;
-        instance.GetBool("Armour_override", &armourOverride);
-        const EntityInstance* ar = armourOverride ? nullptr : ResolveRef(instance, "Armour");
-        if (ar != nullptr && (ar->className == "Armour" || ar->className == "Armor")) {
-            LiveEntity::InvItem it;
-            ReadItemInstance(*ar, &it);
-            if (it.armour.valid) {
-                const std::string keep = e.armour.path;
-                e.armour = it.armour;
-                if (e.armour.path.empty()) e.armour.path = keep;
-            }
-        } else if (armourOverride) {
+        // In Brahmin Wood the original logs the four `raider_06_infbas` whose
+        // `Armour_override` is clear at AC 11, and the actors whose flag is set
+        // over an empty `Armour_` at their bare agility: the six other
+        // `raider_06_infbas`, `raider_02_hth`, `raider_03_melee` and
+        // `raider_13_medic`.
+        const EntityInstance* ar = nullptr;
+        if (slotRef("Armour", &ar)) {
+            const std::string keep = e.armour.path;
             e.armour = ArmourDef();
+            if (ar != nullptr && (ar->className == "Armour" || ar->className == "Armor")) {
+                LiveEntity::InvItem it;
+                ReadItemInstance(*ar, &it);
+                if (it.armour.valid) e.armour = it.armour;
+                if (it.armour.valid && e.armour.path.empty()) e.armour.path = keep;
+            }
         }
         // MILESTONE 23 (§136.3's leftover).  Four `raider_07_inflig` instances
         // wear raiderArmor and the original still logs them at AC 6, their bare
@@ -11433,6 +11428,22 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
         }
 
         Esh& esh = copy.entityFile.entities[e.misIndex].esh;
+
+        // The map's overrides took effect as the actors appeared, and nobody
+        // applies them to a saved game.
+        for (const char* name : {"Hand1", "Hand2", "Armour"}) {
+            const std::string slot = name;
+            bool ov = false;
+            if (m_opt.saveWorld == nullptr) esh.GetBool(slot + "_override", &ov);
+            if (!ov) continue;
+            EshProp* twin = esh.FindMut(slot + "_");
+            EshProp* own = esh.FindMut(slot);
+            if (own != nullptr && own->type == kEshEntityRef) {
+                own->payload.assign(4, 0);
+                if (twin != nullptr) std::swap(own->payload, twin->payload);
+            }
+            esh.FindMut(slot + "_override")->payload.assign(1, 0);
+        }
 
         // The "frame" property: a 3x3 orientation then the position, in metres
         // (`kEntityWorldScale` world units to the metre).
