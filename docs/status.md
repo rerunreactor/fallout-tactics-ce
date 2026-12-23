@@ -62,6 +62,7 @@ It was checked against the code. In the source, every approximation is labelled 
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
 - Looting works for containers, corpses and items on the ground, with the original's reach and weight rules and loot window.
+- An item dragged out of the inventory onto the world is dropped at the squad member's feet, and anyone can pick it up again.
 - Food, drink and chems work: a double click on one in the inventory takes it. Healing rolls in the item's range, raised by the healing rate. A chem runs through its stages, each with its own changes to stats and hit points, with stats kept within the race's limits, and may end in withdrawal for someone who got addicted. Too much is an overdose, which can kill. Robots can't take any. What is at work in a squad member travels with them from map to map and is saved.
 
 ### Mission scripting
@@ -207,7 +208,8 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 - **Inventory.** These are missing:
   - using a book or a first aid kit from the pack;
   - using an item from the pack on someone else, or one held in a hand;
-  - dropping an item on the ground, or giving it by dropping it on a squad member's tab;
+  - choosing how many of a stack to drop: all of it goes;
+  - giving an item by dropping it on a squad member's tab;
   - the prompt for how many of a stack to move (whole stacks move);
   - ammunition's damage and penetration in its description.
 
@@ -250,7 +252,7 @@ Our writer differs from the original's in these ways:
 - **Object state isn't saved either.** A mission save keeps where each entity stands, each actor's and vehicle's hit points, each actor's action points, hands and armour, who rides in each vehicle and where, and the rounds left in a vehicle's gun. Everything else comes back as the map has it:
   - a door's open and locked states, and an Auto Close door's timer;
   - the state of a switch, a science console, an alarm (a broken one included), a light or a container;
-  - what was taken from containers and corpses, and items picked up from the ground;
+  - what was taken from containers and corpses;
   - the mission's player kills, reputation and changed relations between sides, which live in the script state.
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
 - **The backpack, the squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
@@ -275,7 +277,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
-| Thrown items landing | A thrown knife, spear, rock, dart or chakram stays in the hand. In the original it leaves the hand as it's thrown, the hand takes another from the pack, and the item lands where it hits (`CombatFX::Vtable467@00597860`). The port can't put an item on the ground yet. |
+| Thrown items landing | A thrown knife, spear, rock, dart or chakram stays in the hand. In the original it leaves the hand as it's thrown, the hand takes another from the pack, and the item lands where it hits (`CombatFX::Vtable467@00597860`). The port doesn't do any of that yet. |
 | Radiation and poison | The points that food, drink and chems add or take away are counted and saved, but nothing else adds any and they do no harm yet (`Actor::ApplyPoisonDamage@0057c000`). |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from the ten under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
