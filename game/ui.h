@@ -58,26 +58,23 @@
 //    800-wide window, i.e. at x = -112, so the backdrop covers a 1024 screen
 //    while nothing else moves.
 //
-//  * INVENTORY.  The equip screen's own window class is in NO dump -- there is
-//    no `WIIBox` and no `WIISlot` in the decompilation, and nothing references
-//    `gui/back/equip`.  What IS ported is the equip SLOT, `WIIBase` /
-//    `WIIHand`, which the game bar and the equip screen share:
-//    `WIIBase::Draw @00490b50` (the item icon: the item entity's own sprite,
+//  * INVENTORY.  The screen is two halves, both 401 x 473
+//    (`WGameMain::RecomputeChildPanelLayout @00472c30`).  `WSquadEquip
+//    @0046ebd0`, on `gui/back/lequip`, is always the left one; a container, a
+//    body or somebody being robbed adds `WLoot @00495940` or `WSteal @004d9a60`
+//    on `gui/back/rloot` to its right.  Both hold the same pane,
+//    `WInventory @004951e0`: item pictures in 67 x 37 cells, two to a row, with a
+//    category filter above and the weight below.  The hands are the game bar's
+//    own two slots.  `gui/back/equip` belongs to the multiplayer windows
+//    (`WMultiEquip @00498230`).
+//    `WIIBase::Draw @00490b50` draws a cell (the item entity's own sprite,
 //    animation `guibig` or `guismall` picked by a flag, NOT scaled, centred
-//    vertically, with the count in a strip at y 62..74), `WIIHand::Draw
-//    @00492d20` (the mode name, the AP line `"%d%s"` + `mode_AP`, the
-//    `desc_noammo` banner, the 39-tick ammo bar at x 134/135),
-//    `WIIBase::HandleMouseEvent @00490870` and
-//    `WIIBase::CheckDragThresholdExceeded @00490600` (a drag starts once the
-//    squared distance from the press point exceeds 100, i.e. 10 px) and
-//    `WIIBase::SetChildWindowVisible @00490690` (the cursor carries a
-//    140 x 69 ghost of the slot, offset so the grab point stays under the
-//    pointer).  There is no size grid and no type mask: legality is one
-//    `Entity::CanReachInteractable` / `Entity::CanUseItem` call on the
-//    receiving side.  **FT's container view is a scrolling LIST, not a grid**
-//    (`WIIBase` derives from `WListItem`; the panes are `WInvActor`), so the
-//    "backpack grid" this milestone was asked for does not exist in this game
-//    and is drawn here as the list the art shows.
+//    vertically, with the count at the bottom right), and
+//    `WIIHand::Draw @00492d20` a hand.  A drag starts once the squared distance
+//    from the press point exceeds 100, i.e. 10 px
+//    (`WIIBase::CheckDragThresholdExceeded @00490600`), and the cursor then
+//    carries a 140 x 69 ghost of the slot
+//    (`WIIBase::SetChildWindowVisible @00490690`).
 //
 // The `.data` tables the decompilation left as bare `DAT_`/`PTR_` symbols were
 // read out of the executable and are transcribed at their point of use:
@@ -96,10 +93,11 @@
 #include <unordered_map>
 #include <vector>
 
+#include "scene.h"
+
 namespace game {
 
 class Scene;
-struct LiveEntity;
 
 // ---------------------------------------------------------------------------
 // Pixels.
@@ -328,8 +326,7 @@ private:
 // captions at 0089a784..794).
 // MILESTONE 16: MenuKeys and MenuOptions are the two in-mission menu pages
 // that had nothing behind them (`gameMenu_keysHelp` and `gameMenu_options`).
-// MILESTONE 17: Loot is `WLoot` + `WMultiEquipLoot`, the two-window container
-// screen on `gui/back/rloot.zar`.
+// MILESTONE 17: Loot is the equipment panel with `WLoot` or `WSteal` beside it.
 enum class UiScreen { None, Inventory, Character, Pipboy, Skilldex, Menu, Debrief,
                       MenuKeys, MenuOptions, Loot };
 
@@ -463,7 +460,13 @@ public:
     bool Action(Scene* scene, const std::string& action);
 
     UiScreen Screen() const { return m_screen; }
-    void SetScreen(UiScreen s) { m_screen = s; m_drag.active = false; }
+    void SetScreen(UiScreen s) {
+        m_screen = s;
+        m_drag.active = false;
+        m_filterOpen = -1;
+        m_scrollDrag = -1;
+        m_infoEntity = -1;
+    }
     // The combat console the game bar's message list shows.
     void PushMessage(const std::string& s);
     // A synthetic drag, for the headless verification runs: press at (x0,y0),
@@ -481,9 +484,7 @@ private:
         int32_t fromEntity = -1;
         int32_t fromSlot = -1;      // 0 hand1, 1 hand2, 2 armour, >=3 inventory index
         std::string label;
-        // MILESTONE 17: -1 when the drag did not start in the loot window, else
-        // the side it started on (0 container, 1 actor).
-        int32_t lootSide = -1;
+        // The item's place in the other side's pack, when it was picked up there.
         int32_t lootRow = -1;
     };
 
@@ -498,15 +499,27 @@ private:
                       int32_t x, int32_t y, int32_t w, int32_t h);
     void DrawMinimap(Scene* scene, Canvas* c, int32_t bx, int32_t by);
     void DrawInventory(Scene* scene, Canvas* c);
-    // MILESTONE 17: the loot window.  `WLoot::WLoot @00495940` is a `WPicture`
-    // on `gui/back/rloot` carrying a `WInvActor` list at (0xd3, 0xe)-(0x187,
-    // 0x1ca), a `WEntityDisplay` at (0x20, 0x24)-(0xaa, 0xa4) and a
-    // `WBOSButton` captioned `equipMenu_takeAll` at (0x2a, 0x1b0);
-    // `WMultiEquipLoot::WMultiEquipLoot @004962a0` is the right-hand half, a
-    // window at (400, 0)-(800, 0x1d8) with the SAME `WInvActor` rect and a
-    // `WItemDisplay` at (0x20, 0x24)-(0xb4, 0x10e).  All eight numbers are the
-    // constructors' own literals.
+    // The equipment panel, `WSquadEquip @0046ebd0`: the left half of the screen
+    // whenever a pack is open.
+    void DrawSquadPanel(Scene* scene, Canvas* c, int32_t entity);
+    // The right half: `WLoot @00495940` or `WSteal @004d9a60`.
     void DrawLoot(Scene* scene, Canvas* c);
+    // One pack: `WInventory @004951e0`, the cells and their filter.
+    struct ItemPane;
+    void DrawItemPane(Scene* scene, Canvas* c, ItemPane* pane, int32_t x, int32_t y,
+                      int32_t entity);
+    void DrawFilterMenu(Canvas* c);
+    void DrawStats(Scene* scene, Canvas* c, int32_t x, int32_t y, const LiveEntity& e);
+    void DrawPortrait(Scene* scene, Canvas* c, const LiveEntity& e, int32_t x0, int32_t y0,
+                      int32_t x1, int32_t y1);
+    void DescribeItem(Scene* scene, const LiveEntity::InvItem& item);
+    static bool Inside(const Rect& r, int32_t x, int32_t y);
+    static int32_t CellAt(const std::vector<Rect>& cells, int32_t x, int32_t y);
+    Rect BosButton(Canvas* c, int32_t x, int32_t y, const std::string& label);
+    bool PackMouseDown(Scene* scene, int32_t x, int32_t y, bool right);
+    void PackMouseUp(Scene* scene, int32_t x, int32_t y, bool dragged);
+    // Puts an item in a hand or the armour slot; what was there goes to the pack.
+    bool Equip(Scene* scene, int32_t entity, int32_t from, int32_t to);
     void DrawCharacter(Scene* scene, Canvas* c);
     void DrawPipboy(Scene* scene, Canvas* c);
     void DrawSkilldex(Scene* scene, Canvas* c);
@@ -539,17 +552,13 @@ private:
     Rect Modal(int32_t w, int32_t h) const;
 
     int32_t HitSlot(Scene* scene, int32_t x, int32_t y, int32_t* entityOut) const;
-    // MILESTONE 17.  Which loot list row is under (x, y)?  `side` is 0 for the
-    // container / corpse (the `WLoot` half) and 1 for the actor (the
-    // `WMultiEquipLoot` half); returns -1 for neither.
-    int32_t HitLootRow(int32_t x, int32_t y, int32_t* side) const;
-
     ResourceRoot* Res() { return m_res.get(); }
 
     // MILESTONE 18.  Parses `gui/cursors.cfg` (and def_style's two) into
     // `m_cursors`, and picks one for the current pointer position.
     void LoadCursors();
     std::string PickCursor(Scene* scene);
+    std::string ItemName(const std::string& displayName) const;
 
     std::unique_ptr<ResourceRoot> m_res;
     Style m_style;
@@ -573,16 +582,26 @@ private:
     // The `mmmap` / `mmtext` checkboxes at (233, 49) and (233, 79) swap the
     // minimap for the message list in the same rect.
     bool m_showText = false;
-    // The inventory list's scroll offset and the row geometry the last draw used.
-    int32_t m_invScroll = 0;
-    std::vector<Rect> m_invRows;
-    std::vector<Rect> m_slotRects;    // hand1, hand2, armour on the equip screen
-    // MILESTONE 17.  The loot window's two lists, their rows' screen rects and
-    // the Take All / Done buttons, filled by the draw and read by the hit test
-    // (and by the verification harness through `TraceLayout`).
-    std::vector<Rect> m_lootRowsL, m_lootRowsR;
-    Rect m_lootTakeAll, m_lootDone;
-    int32_t m_lootScrollL = 0, m_lootScrollR = 0;
+    // The packs on the equipment panel, as the last draw laid them out: the
+    // squad's on the left and, over a container, a body or a mark, theirs on the
+    // right.
+    struct ItemPane {
+        int32_t entity = -1;
+        int32_t category = 0;       // an index into the filter's list
+        int32_t scroll = 0;         // pixels
+        int32_t height = 0;         // of all the cells together
+        Rect list, bar, filter;
+        std::vector<Rect> cells;    // one per item; empty when it isn't in view
+    };
+    ItemPane m_packs[2];
+    int32_t m_filterOpen = -1;      // whose category menu is down
+    int32_t m_scrollDrag = -1;      // whose thumb is held, and where on it
+    int32_t m_scrollGrab = 0;
+    Rect m_armourSlot, m_infoPane, m_packDone, m_takeAll;
+    int32_t m_infoEntity = -1;      // the description is about one of its items
+    std::string m_infoTitle, m_infoText;
+    int32_t m_lastCell = -1;        // for the double click
+    int64_t m_cellClickMs = -100000;
 
     // milestone 10
     int64_t m_camX = 0, m_camY = 0;

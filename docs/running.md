@@ -223,13 +223,13 @@ Some values need explaining:
 | `--use N:i` | The selection uses entity i. |
 | `--talk N:i` | Talk to entity i. |
 | `--skill N:<name>[,i]` | Use a skill, on entity i if given. |
-| `--loot-take N:i`, `--loot-put N:i` | Move a row between the two halves of the loot window. |
+| `--loot-take N:i`, `--loot-put N:i` | Take item `i` of the other side, or put item `i` of the actor's there. |
 | `--loot-all N:1`, `--loot-close N:1` | The loot window's take-all button; close the window. |
 | `--sentry N:i,off\|scout\|on` | A squad member's sentry mode. |
 | `--vehicle N:<verb>:<args>` | `mount:actor,vehicle`, `dismount:actor[,x,z]`, `drive:vehicle,x,z[,run]`, `queue:vehicle,x,z[,run]` (a further point after the current one) or `fire:vehicle,target`. |
 | `--ui-screen N:<name>` | Open `inventory`, `character`, `pipboy`, `skilldex` or `menu`, or `none` to close. |
 | `--ui-action N:<action>` | Act as if the key bound to a `keys.cfg` action had been pressed. |
-| `--ui-hover N:x,y`, `--ui-click N:x,y` | Move the pointer; click. |
+| `--ui-hover N:x,y`, `--ui-click N:x,y`, `--ui-right-click N:x,y` | Move the pointer; click with the left or the right button. |
 | `--ui-press N:x,y`, `--ui-release N:x,y`, `--ui-drag N:x0,y0,x1,y1` | Press and release separately; drag an item. |
 | `--cam N:<verb>[:<arg>]` | A campaign shell action. Needs `--campaign`. The verbs are listed below. |
 

@@ -368,6 +368,11 @@ void RunUiScript() {
             g.ui.MouseUp(g.scenep, static_cast<int32_t>(v[0]), static_cast<int32_t>(v[1]), false);
             std::printf("frame %lld: ui click (%lld,%lld)\n", (long long)g.frameNo,
                         (long long)v[0], (long long)v[1]);
+        } else if (what == "right-click" && ParseInts(arg.c_str(), 2, v)) {
+            const int32_t x = static_cast<int32_t>(v[0]), y = static_cast<int32_t>(v[1]);
+            g.ui.MouseMove(x, y);
+            g.ui.MouseDown(g.scenep, x, y, true);
+            g.ui.MouseUp(g.scenep, x, y, true);
         } else if (what == "press" && ParseInts(arg.c_str(), 2, v)) {
             g.ui.MouseMove(static_cast<int32_t>(v[0]), static_cast<int32_t>(v[1]));
             g.ui.MouseDown(g.scenep, static_cast<int32_t>(v[0]), static_cast<int32_t>(v[1]), false);
@@ -3444,6 +3449,7 @@ void Usage() {
                  "  --ui-action N:<keys.cfg action>        as if the key were pressed\n"
                  "  --ui-hover N:x,y                       move the pointer\n"
                  "  --ui-click N:x,y                       press and release\n"
+                 "  --ui-right-click N:x,y                 the same with the right button\n"
                  "  --ui-press N:x,y / --ui-release N:x,y  the two halves, for a\n"
                  "                                         screenshot mid-drag\n"
                  "  --ui-drag N:x0,y0,x1,y1                a synthetic item drag\n"
@@ -3933,8 +3939,8 @@ static int RunGame(int argc, char** argv) {
             g.guiDir = next("--gui");
         } else if (a == "--no-ui") {
             g.uiOn = false;
-        } else if (a == "--ui-screen" || a == "--ui-click" || a == "--ui-hover" ||
-                   a == "--ui-drag" || a == "--ui-action" || a == "--ui-press" ||
+        } else if (a == "--ui-screen" || a == "--ui-click" || a == "--ui-right-click" ||
+                   a == "--ui-hover" || a == "--ui-drag" || a == "--ui-action" || a == "--ui-press" ||
                    a == "--ui-release") {
             const std::string v = next(a.c_str());
             const size_t c = v.find(':');
