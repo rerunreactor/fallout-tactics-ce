@@ -4115,6 +4115,10 @@ int32_t Scene::RollHits(int32_t chance, int32_t shots, bool burst, int32_t critB
     return 1;
 }
 
+namespace {
+bool IEq(const std::string& a, const char* b);   // defined below
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Resolving one attack, at the animation's fire marker.
 // ---------------------------------------------------------------------------
@@ -4213,31 +4217,40 @@ void Scene::ResolveAttack(LiveEntity& e) {
     // Asked after the hit has landed.
     if (m_script.Relation(e.playerIndex, t.playerIndex) > 0) LoseGoodwill(e, t, 5);
     // Last, because it replaces the weapon `mode` points into.
-    if (mode.destroyOnUse && !e.unarmedHand[0]) UseUpHeldWeapon(e);
+    if (e.unarmedHand[0]) return;
+    if (mode.destroyOnUse) {
+        UseUpHeldWeapon(e, "used up");
+    } else if (mode.hasProjectile && IEq(mode.animation, "Throw")) {
+        // `CombatFX::Vtable467 @00597860` lays the weapon down where the throw
+        // ends.  RECONSTRUCTION: that is the target's place for a miss too;
+        // the port has no projectile to fly past.
+        DroppedItem thrown;
+        thrown.item = HeldItem(e.weapon);
+        for (int k = 0; k < 3; ++k) thrown.world[k] = t.world[k];
+        UseUpHeldWeapon(e, "thrown");
+        if (CanLieOnGround(thrown.item.entPath)) m_dropped.push_back(std::move(thrown));
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Destroy On Use (WeaponMode+0x3f): the grenades, the molotov, the powder bag,
-// the dynamite spear's throw and the brahmin's rocket.
+// the dynamite spear's stab and the brahmin's rocket.
 // `Actor::ResolveCombatMessageForAttacker @0054dc40` tests it once the attack
 // is resolved.  `Actor::Vtable333SomethingForApplyingItem @00557920` takes the
 // weapon out of the hand and puts one from a matching stack in the pack in its
 // place (`Entity::MaybeCheckIfMergeableAndMatching`, slot +0x158), and the
 // weapon entity is destroyed (its slot +0x28).  With no matching stack the
-// hand is left empty, and the unarmed attack takes it.  A thrown one (Has
+// hand is left empty, and the unarmed attack takes it.  A thrown weapon (Has
 // Projectile, animation "Throw") leaves the hand the same way, as it is
-// thrown, and `CombatFX::DestructEntity @005939b0` destroys it once the
-// projectile is done; the port has no projectile, so that is now.
+// thrown.  Once the projectile is done, `CombatFX::DestructEntity @005939b0`
+// destroys a grenade, and a knife or a spear is laid down (`ResolveAttack`).
+// The port has no projectile, so both happen at once.
 //
 // So one is held and the rest are carried: mission 7's beastlords each hold
 // one boom bug and carry five more.  RECONSTRUCTION: "matching" is the same
 // `.ent` and Tag Name here; the merge test's body isn't recovered.
 // ---------------------------------------------------------------------------
-namespace {
-bool IEq(const std::string& a, const char* b);   // defined below
-}  // namespace
-
-void Scene::UseUpHeldWeapon(LiveEntity& e) {
+void Scene::UseUpHeldWeapon(LiveEntity& e, const char* how) {
     const std::string used = e.weapon.displayName;
     const std::string path = e.weapon.path;
     const std::string tag = e.weapon.tagName;
@@ -4264,14 +4277,14 @@ void Scene::UseUpHeldWeapon(LiveEntity& e) {
                 left += r.count;
             }
         }
-        Logf("%s: %s used up; another from the pack, %d left there", e.label.c_str(),
-             used.c_str(), left);
+        Logf("%s: %s %s; another from the pack, %d left there", e.label.c_str(), used.c_str(),
+             how, left);
         return;
     }
     e.weapon = e.unarmedPunch;
     e.unarmedHand[0] = e.unarmedPunch.valid;
     e.ammo = 0;
-    Logf("%s: %s used up; none left", e.label.c_str(), used.c_str());
+    Logf("%s: %s %s; none left", e.label.c_str(), used.c_str(), how);
 }
 
 // ---------------------------------------------------------------------------
@@ -10165,6 +10178,18 @@ void Scene::RefreshAmmoReserves() {
     }
 }
 
+LiveEntity::InvItem Scene::HeldItem(const WeaponDef& w) {
+    LiveEntity::InvItem item;
+    item.cls = "Weapon";
+    item.displayName = w.displayName;
+    item.itemType = w.itemType;
+    item.entPath = w.path;
+    item.tagName = w.tagName;
+    item.weight = w.weight;
+    item.weapon = w;
+    return item;
+}
+
 bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyNot) {
     auto fail = [&](const char* why) {
         if (whyNot != nullptr) *whyNot = why;
@@ -10187,13 +10212,7 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         // punch and kick `.ent` sets `CanBeRemoved = false` and
         // `Lootable = false`.  It cannot be dragged out of the hand.
         if (e.unarmedHand[from]) return fail("That cannot be removed.");
-        item.cls = "Weapon";
-        item.displayName = w.displayName;
-        item.itemType = w.itemType;
-        item.entPath = w.path;
-        item.tagName = w.tagName;
-        item.weight = w.weight;
-        item.weapon = w;
+        item = HeldItem(w);
     } else if (from == 2) {
         if (!e.armour.valid) return fail("no armour worn");
         item.cls = "Armour";
