@@ -156,29 +156,47 @@ bool World::LoadFromMemory(const std::vector<uint8_t>& raw, const std::string& n
                 const uint8_t* q = blob.data() + 4 + i * ((raw & 0x80000000u) != 0 ? 2 : 1);
                 saveMapPath.push_back(static_cast<char>(*q));
             }
-            // The tag, its version, and the six 4-byte fields before the clock.
-            Reader sgd(blob.data(), blob.size());
-            sgd.Seek(4 + bytes);
-            std::string sgdTag;
-            int32_t sgdVersion = 0;
-            sgd.FormatToken(&sgdTag, &sgdVersion);
-            for (int i = 0; i < 6; ++i) sgd.U32();
-            const uint64_t lo = sgd.U32(), hi = sgd.U32();
-            // +0x427, +0x42b, +0x43c, +0x441 and +0x445 stand between the two.
-            sgd.Take(4 + 1 + 2 + 4 + 4);
-            const uint64_t lo2 = sgd.U32(), hi2 = sgd.U32();
-            if (!sgd.Failed()) {
-                saveGameTimeMs = static_cast<int64_t>(lo | (hi << 32));
-                saveHealedMs = static_cast<int64_t>(lo2 | (hi2 << 32));
-            }
         }
     }
 
     ParseEntityFile(blob);
     if (isSaveForm) {
+        ParseSaveState(blob);
         return true;
     }
     return ParseMapManager(blob, errorOut);
+}
+
+// `ParseEntitySGDStreamBlock @004eaed0`: the fields `BuildSavePrefix` writes.
+void World::ParseSaveState(const std::vector<uint8_t>& blob) {
+    Reader r(blob.data(), blob.size());
+    r.TaggedString();   // the map's path
+    std::string tag;
+    int32_t v = 0;
+    r.FormatToken(&tag, &v);
+    if (v != 5) return;
+    auto f32 = [&]() {
+        const uint32_t bits = r.U32();
+        float f;
+        std::memcpy(&f, &bits, 4);
+        return f;
+    };
+    SaveState s;
+    r.Take(4);
+    s.tick = r.I32();
+    r.Take(12);
+    s.realTimeSec = f32();
+    const uint64_t lo = r.U32(), hi = r.U32();
+    s.gameTimeMs = static_cast<int64_t>(lo | (hi << 32));
+    r.Take(4 + 1 + 2 + 4 + 4);   // +0x427, +0x42b, +0x43c, +0x441 and +0x445
+    const uint64_t healedLo = r.U32(), healedHi = r.U32();
+    s.healedMs = static_cast<int64_t>(healedLo | (healedHi << 32));
+    // The pairs' own layout isn't known, so nothing after them can be read.
+    if (r.U32() == 0) {
+        r.Take(12);
+        s.exitGrids = r.U8() != 0;
+    }
+    if (!r.Failed()) saveState = s;
 }
 
 // The world stream is a flat run of tagged blocks and this walks every
@@ -474,32 +492,29 @@ bool Deflate(const std::vector<uint8_t>& in, std::vector<uint8_t>* out, std::str
 // its own field order.  The offsets in the comments are World's; the sizes are
 // the second argument to each CheckPropertySetAndFlagDirty call, and every one
 // of them is confirmed against the shipped save byte for byte (NOTES).
-std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, float gameTimeSec,
-                                            int32_t tick, float realTimeSec,
-                                            int64_t gameTimeMs, int64_t healedMs,
-                                            bool firstDays,
+std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, const SaveState& state,
                                             const std::vector<std::string>& stringTable,
                                             const std::vector<std::vector<std::string>>& groups) {
     std::vector<uint8_t> o;
     WriteTaggedString(&o, mapPath, true);
 
     PutToken(&o, "<sgd>", 5);
-    PutF32(&o, gameTimeSec);        // +0x2e7  the world clock, seconds
-    PutU32(&o, static_cast<uint32_t>(tick));  // +0x2eb
+    PutF32(&o, state.realTimeSec);  // +0x2e7  the world clock, seconds
+    PutU32(&o, static_cast<uint32_t>(state.tick));  // +0x2eb
     PutU32(&o, 0);                  // +0x2ef
     PutU32(&o, 0);                  // +0x2f3
     PutU32(&o, 0);                  // +0x729
-    PutF32(&o, realTimeSec);        // +0x2f7
-    const uint64_t clock = static_cast<uint64_t>(gameTimeMs);
-    PutU32(&o, static_cast<uint32_t>(clock));        // +0x2fb  gametime, one
-    PutU32(&o, static_cast<uint32_t>(clock >> 32));  // +0x2ff  8-byte write
+    PutF32(&o, state.realTimeSec);  // +0x2f7
+    const uint64_t gameTime = static_cast<uint64_t>(state.gameTimeMs);
+    PutU32(&o, static_cast<uint32_t>(gameTime));        // +0x2fb  (one 8-byte write)
+    PutU32(&o, static_cast<uint32_t>(gameTime >> 32));  // +0x2ff
     PutU32(&o, 0);                  // +0x427
-    PutU8(&o, firstDays ? 1 : 0);   // +0x42b  under three days on the clock
+    PutU8(&o, state.firstDays ? 1 : 0);   // +0x42b  under three days on the clock
     PutU16(&o, 0);                  // +0x43c
     PutF32(&o, 0.0f);               // +0x441
     PutF32(&o, 0.0f);               // +0x445
     // +0x44d: when the hours last counted for health, one 8-byte write.
-    const uint64_t healed = static_cast<uint64_t>(healedMs);
+    const uint64_t healed = static_cast<uint64_t>(state.healedMs);
     PutU32(&o, static_cast<uint32_t>(healed));
     PutU32(&o, static_cast<uint32_t>(healed >> 32));  // +0x451
     PutU32(&o, 0);                  // the generic-pair table, always empty here
@@ -512,7 +527,7 @@ std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, float ga
     PutF32(&o, 0.0f);
     PutF32(&o, 0.0f);
     PutF32(&o, 0.0f);
-    PutU8(&o, 0);                   // +0x1f4
+    PutU8(&o, state.exitGrids ? 1 : 0);  // +0x1f4
     PutU32(&o, static_cast<uint32_t>(stringTable.size()));
     for (const std::string& s : stringTable) WriteTaggedString(&o, s, true);
     PutU32(&o, static_cast<uint32_t>(groups.size()));
@@ -524,11 +539,11 @@ std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, float ga
     // `SerializeSSGProperties`: five words, the first three of which repeat the
     // <sgd> clock.
     PutToken(&o, "<SSG>", 1);
-    PutF32(&o, gameTimeSec);
+    PutF32(&o, state.realTimeSec);
     PutF32(&o, 0.0f);
-    PutF32(&o, realTimeSec);
-    PutU32(&o, static_cast<uint32_t>(tick));
-    PutU32(&o, static_cast<uint32_t>(tick));
+    PutF32(&o, state.realTimeSec);
+    PutU32(&o, static_cast<uint32_t>(state.tick));
+    PutU32(&o, static_cast<uint32_t>(state.tick));
     return o;
 }
 

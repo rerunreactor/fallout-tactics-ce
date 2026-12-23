@@ -50,11 +50,11 @@ The inflated stream is a sequence of tagged sections. In a map they come in this
 | 13 | `<TriggerManager>` 1 | `<Trigger>` 4 records, then the starting hour. |
 | 14 | `<ambientSound>` 3 records | Ambient sound zones. |
 | 15 | music block | Untagged. |
-| 16 | more data | Not documented. |
+| 16 | the rest | Untagged. See [the rest](#the-rest). |
 
 Inside these, other tags appear: `<tile>`, `<region>`, `<esh>`, `<attribs>`, `<actor>`, `<cdelta>`, `<controller>`, `<gameEvent>`, `<combatMessage>` and `<vehicle>`.
 
-The dispatcher that reads the sections, `World::LoadWorldSections@004eb870`, hasn't been studied. Our reader therefore finds each section by searching for its tag rather than walking the sequence. Runs of records are preceded by counts, but where each count sits is only partly documented here.
+`World::LoadWorldSections@004eb870` reads the sections. A u32 count comes before each run of records, except the nine teams. Our reader walks everything after `<entity_file>` in this order (`MissionScript::Load`), and a save has the same sections, as they stand.
 
 ## `<mapManager>` 50
 
@@ -260,7 +260,7 @@ Written by `WorldZone::SaveWorldZoneProperties@00500130`.
 Written by `Player::SavePlayerSectionProperties@004df310`.
 
 - **What we use:** a name string, then an i32 side: 2 for the player's squad, 1 for AI, 0 for scenery.
-- **The rest, per the writer:** 12 bytes, an i32, two u16, five `<Group Header>` 3 records, an i32, a u8, 12 bytes and three counted lists; then a nested `<PInfoH>` 1; then four u16 and an i32.
+- **The rest, per the writer:** 12 bytes, an i32, two u16, five `<Group Header>` 3 records, an i32, a u8, 12 bytes and three counted lists, the first of them a u32 for each player: how many of that player's entities this one's have killed (Player `+0x117`); then a nested `<PInfoH>` 1; then four u16 and an i32.
 - **The team index** is the u16 at offset 13 of the `<PInfoH>` payload, after its token. We found it from the data; the `<PInfoH>` writer wasn't available.
 
 ### `<Team>` 2
@@ -297,7 +297,15 @@ These are the starting values. In play the game reads a second copy, World+0x571
 `timerTableHeader` 2 and `varTableHeader` 1 are bare tokens, without angle brackets.
 
 - The variable table is a list of names followed by a list of values, both lists of strings, as in saves (see [saves.md](saves.md#the-variable-table)).
-- The timer table's layout isn't documented.
+- The timer table is five lists, each a u32 count and its values, one per timer:
+
+| Type | Field | Notes |
+|---|---|---|
+| i64 | value | When it ends or began, on the game clock in ms. Its reading once stopped. |
+| string | name | |
+| u32 | counts down | |
+| u32 | stopped | |
+| u32 | shown | |
 
 ### `<speech_node>` 3
 
@@ -354,6 +362,8 @@ Some property values have formats of their own:
 - **String pair** (type 20): for example, a quantity kind and an attribute name.
 - **Player reference** (type 17, 2 bytes): the second byte is the player index.
 
+**An action's progress**, in a save, is in its own `<esh>` ahead of its other properties, each written only when it isn't at its default (`TriggerAction::Serialize@0068c8f0`): the bools `started`, `finished` and `blocking`, and the float `nextTick`. A `Wait` also has the float `Expire`, when it ends in real time (`ActionWait::Serialize@0067fc50`). A one-shot trigger that has fired isn't there at all.
+
 **How triggers run** (`Trigger::TriggerConditionUpdateTimer@00679050`):
 
 1. A trigger that isn't event-driven checks its conditions every `delay` seconds.
@@ -393,13 +403,25 @@ Read by `LoadAmbientSoundSection@004dd0b0`. The field order was read from the da
 | string | music | The mission's ambient music. |
 | u32, then that many strings | overlays | |
 
+### The rest
+
+After the music block, each part from one `<world>` version on:
+
+| Type | Field | From version | Notes |
+|---|---|---|---|
+| u8 × 3 | the editor's level settings | 63 | World `+0x403`. |
+| u32, then that many strings | objectives added | 64 | World `+0x3e2`: keys, in the order the script added them. |
+| u32, then that many strings | objectives completed | 64 | World `+0x3f2`. |
+| f32 × 6 | two light colours | 65 | World `+0x6d` and `+0x61`. |
+| u8 | an objective's pop-up is waiting | 68 | |
+| u8 | the minimap is jammed | 69 | World `+0x426`. |
+
 ## Unknown or unverified
 
-- **The wrapper and header sections.** What `<world>` 69 changes. The layouts of `<mph>`, the `<zar>` after it, and `<PInfoH>` beyond the team index.
+- **The wrapper and header sections.** The layouts of `<mph>`, the `<zar>` after it, and `<PInfoH>` beyond the team index.
 - **Old versions.** `<mapManager>` before version 50; `<region>` before version 8; `<entity_file>` after version 3.
 - **The tile map.** Region flag bits other than `0x0080`; the two unknown ints in each placement; the cull box's exact meaning.
 - **The entity file.** Slot id A, and the unknown u16 in the header.
 - **Draw order.** The depth key's exact formula.
-- **Scripting.** The timer table; the trailing fields of `<speech_node>`, `<mnob>` and `<Team>`; the 17 unknown bytes in `<ambientSound>`; the music block's first field.
+- **Scripting.** The trailing fields of `<speech_node>`, `<mnob>` and `<Team>`; the music block's first field.
 - **Other records.** The layouts of `<actor>`, `<cdelta>`, `<controller>`, `<gameEvent>`, `<combatMessage>` and `<vehicle>`.
-- **Whatever follows the music block.**

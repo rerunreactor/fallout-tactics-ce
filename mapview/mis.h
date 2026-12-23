@@ -60,10 +60,6 @@ struct World {
     bool isSaveForm = false;
     std::string saveMapPath;
     bool saveMapPathWide = false;
-    // `World.gametime` (`<sgd>` +0x2fb) as the save has it; 0 in saves this port
-    // wrote before it kept the clock there.
-    int64_t saveGameTimeMs = 0;
-    int64_t saveHealedMs = 0;   // +0x44d: when the hours last counted for health
     // `World::Save` writes a `<saveh>` 2 block in front of the `<world>` token
     // when it is given a save-game header; for a
     // mission blob every field of it is empty except this one, which
@@ -71,6 +67,18 @@ struct World {
     // `locale/missions/mission01/MIS_01_Speech.txt`.
     bool hasSaveHeader = false;
     std::string saveHeaderName;
+    // The `<sgd>` fields the port keeps; `BuildSavePrefix` lists the rest.
+    struct SaveState {
+        int32_t tick = 0;          // World+0x2eb
+        float realTimeSec = 0.0f;  // +0x2f7, World.realtime
+        // +0x2fb, World.gametime; 0 in saves this port wrote before it kept
+        // the clock there.
+        int64_t gameTimeMs = 0;
+        bool firstDays = false;    // +0x42b, under three days on the clock
+        int64_t healedMs = 0;      // +0x44d, when the hours last counted for health
+        bool exitGrids = false;    // +0x1f4
+    };
+    SaveState saveState;
 
     // The inflated stream, split at the <entity_file> section: everything
     // before it and everything after it, kept verbatim.  Only the entity
@@ -114,16 +122,14 @@ struct World {
     // The save form's prefix: the source map's path as one tagged string, then
     // a <sgd> 5 block and a <SSG> 1 block.  `World::SaveWorldSectionProperties
     // @004eb470` is the <sgd> writer; see NOTES.
-    static std::vector<uint8_t> BuildSavePrefix(const std::string& mapPath, float gameTimeSec,
-                                                int32_t tick, float realTimeSec,
-                                                int64_t gameTimeMs, int64_t healedMs,
-                                                bool firstDays,
+    static std::vector<uint8_t> BuildSavePrefix(const std::string& mapPath, const SaveState& state,
                                                 const std::vector<std::string>& stringTable,
                                                 const std::vector<std::vector<std::string>>& groups);
 
 private:
     bool ParseMapManager(const std::vector<uint8_t>& blob, std::string* errorOut);
     void ScanSections(const std::vector<uint8_t>& blob);
+    void ParseSaveState(const std::vector<uint8_t>& blob);
     void ParseEntityFile(const std::vector<uint8_t>& blob);
 };
 

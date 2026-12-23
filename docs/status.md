@@ -112,7 +112,8 @@ It was checked against the code. In the source, every approximation is labelled 
 ### Saves
 
 - `fotgame` reads and writes the original's `.sav` container, header and campaign block.
-- Saves written by the original load in `fotgame`, apart from their mission script state (see [Saves](#saves-1) under Approximations).
+- Saves written by the original load in `fotgame`.
+- A mission save keeps how far the mission's script has got: the triggers left and the actions under way, variables, timers, objectives, kills, and how the sides regard each other. It also keeps what play has changed about doors, containers, switches and other objects. The script's parts are read and written in the original's layout, which hasn't been tried with a mission saved by the original.
 - Mission worlds are written in the original's layout. A shipped save's mission world re-emits byte for byte.
 - Loading a save made during a mission, from the title menu or the in-mission menu, goes back into that mission.
 
@@ -258,12 +259,11 @@ There's no pitch variation, and there are no music overlays or vehicle engine so
 
 Our writer differs from the original's in these ways:
 
-- **Mission script state isn't saved or restored.** The script sections are copied from the map. When any save loads, ours or the original's, the mission's script restarts from the map's initial state, so a trigger that had already fired can fire again, such as one that counts what the squad carries.
-- **Object state isn't saved either.** A mission save keeps where each entity stands, each actor's and vehicle's hit points, each actor's action points, hands and armour, who rides in each vehicle and where, and the rounds left in a vehicle's gun. Everything else comes back as the map has it:
-  - a door's open and locked states, and an Auto Close door's timer;
-  - the state of a switch, a science console, an alarm (a broken one included), a light or a container;
-  - what was taken from containers and corpses;
-  - the mission's player kills, reputation and changed relations between sides, which live in the script state.
+- **Mission script state** in saves made before `fotgame` kept it isn't there to restore, so the script restarts from the map's initial state.
+- **A few script results** the original's `<world>` has no place for are in the block with the roster: the mission's experience and reputation, whether it's complete, the debrief's lines and the death text.
+- **Ambient sounds** start afresh after a load, where the original saves how each was playing.
+- **What's in containers and on corpses** comes back as the map has it, so what was taken is there again. Everything else about an entity that play or the script changes is saved: where it stands, an actor's hit points, action points, hands and armour, its player and what it says when clicked, who rides in each vehicle and the rounds left in its gun, and whether a door or container is open or locked and a switch, console, alarm, trap, light or gun turret is on or broken.
+- **Things on the move** are saved as having arrived: a door that was opening is open.
 - **Some records are missing.** No `<baseAI>` or `<combatFX>` records are written.
 - **The backpack, the squad's experience and the chems at work** are kept in a block after the save's file list, with the roster, not in the actors' records. A mission save restores them to the squad, and the levels follow from the experience.
 - **World-state fields** in `<sgd>` are written as zeros, apart from the clocks and the tick count.
@@ -291,7 +291,6 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
 | Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
-| Saving in a random encounter | The people come back but not the sides they're on, so nobody is hostile after loading. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |
 | Multi-level movement | Ctrl + click (force move to the same level) is accepted but ignored. |
 
@@ -317,7 +316,6 @@ None are open right now. Start with the bigger items below.
 |---|---|
 | **Radial attacks, and what blasts still lack.** | `ApplyRadialWeaponAttack@006157b0`, reached from `FinalizeCombatMessageFields@00611730`; `ApplySecondaryDamageEffects@00619cb0`. Check blasts with difftest `DMG` and `ATTACK` records for thrown weapons. |
 | **The burst damage multiplier.** We apply the mode's multiplier, as `Weapon::GetMinDmg@005d9930` does. Two recordings disagree on whether the original's rolls include it. | Record a session with burst fire, using the current logger. See [difftest/README.md](../difftest/README.md). |
-| **Saving mission script state.** Write the live triggers, variables and timers, and restore them on load. | `Scene::WriteWorldSave`, `MissionScript`. Check the round trip with `mapview --resave`, and against a save from the original. |
 | **Testing our saves in the original.** | Copy a save written by `fotgame` into a separate copy of the game, and open it from Load Game. Report what happens. |
 | **Squad formation geometry.** | `SpawnEntityGroupInFormation@004f5a10` and `ComputePlayerGroupCentroid@0049b770` aren't recovered yet. |
 | **Character creation and modification.** | `WCharacter@00458b40` in its create mode. The art ships with the game. `ui_screens.cpp` already draws the character sheet. |

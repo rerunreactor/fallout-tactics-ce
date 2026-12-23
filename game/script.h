@@ -134,6 +134,7 @@ int32_t PlayerRefFromPayload(const std::vector<uint8_t>& p);
 // ---------------------------------------------------------------------------
 struct ScriptObj {
     std::string cls;
+    bool clsWide = false;    // the name's width in the file, to write it back
     ft::Esh esh;
 
     // TriggerAction's four base fields (TriggerAction::Serialize @0068c8f0).
@@ -158,11 +159,11 @@ struct ScriptObj {
 
 struct Trigger {
     std::string name;
+    bool nameWide = false;
     float delay = 1.0f;      // Trigger+4, the poll interval; 1.0 everywhere
     float nextEval = 0.0f;   // Trigger+8
     bool armed = false;      // Trigger+0x25
     bool repeat = false;     // Trigger+0xc
-    int32_t version = 4;
     std::vector<ScriptObj> actions;    // Trigger+0x11 / +0x15
     std::vector<ScriptObj> conds;      // Trigger+0x1d / +0x21
 
@@ -185,10 +186,21 @@ struct WorldZone {
     }
 };
 
+// Where a part of the script sections sits, so that a save can replace it.
+struct ByteSpan {
+    size_t begin = 0, end = 0;
+};
+
 struct PlayerDef {
     std::string name;
     int32_t side = 0;        // 0 scenery, 1 AI, 2 the human squad
     int32_t team = 0;        // <PInfoH> +13, u16
+    // Player+0x117: how many of each player's entities this one's have killed.
+    std::vector<uint32_t> kills;
+    // Where the record is, what follows its side, and its other live parts.
+    // Empty for a player who isn't the map's.
+    ByteSpan recordAt, killsAt;
+    size_t restAt = 0, teamAt = 0;
 };
 
 struct TeamDef {
@@ -282,17 +294,33 @@ struct CampaignRequest {
     int32_t state;   // SetMissionState: 0 Covered, 1 UnCovered, 2 Visited
 };
 
+// PORT ADDITION: what a mission's script knows that the original doesn't
+// save.  A save carries it after the roster; see campaign_save.cpp.
+struct MissionExtra {
+    int32_t experience = 0;    // the mission's total, for the debrief
+    int32_t reputation = 0;    // earned here; the campaign's own is added on leaving
+    bool complete = false;     // Mission Complete has run, and what it named
+    std::string completeKey;
+    std::string deathText;     // Set Death Text's key
+    std::vector<std::pair<int32_t, std::string>> debrief;
+    int64_t relationStepMs = 0;   // when the relations next drift, World+0x518
+};
+
 // ---------------------------------------------------------------------------
 // The engine.
 // ---------------------------------------------------------------------------
 class MissionScript {
 public:
-    // Re-reads and re-inflates the `.mis` and parses every scripting section.
-    // (mapview's `World::Load` keeps only the map manager and the entity file;
-    // rather than change a structure three other programs share, this reads the
-    // file again -- a 4 MB inflate, about 30 ms.)
-    bool Load(const std::string& misPath, std::string* errorOut);
+    // Reads the sections after `<entity_file>`: `World::worldTail`, from a map
+    // or from a save, and its `<world>` version.
+    bool Load(const std::string& misPath, const std::vector<uint8_t>& sections, int32_t version,
+              std::string* errorOut);
     bool Loaded() const { return m_loaded; }
+    // The same sections as things stand, in the form `World::Save @004ea450`
+    // writes them (`<world>` 70).
+    std::vector<uint8_t> Save(Scene& scene);
+    MissionExtra Extra() const;
+    void RestoreExtra(const MissionExtra& x);
 
     // One engine tick, called from Scene::Update once per 70 ms step.
     void Tick(Scene& scene);
@@ -320,22 +348,16 @@ public:
     int32_t StartingHour() const { return m_startingHour; }
     const std::vector<WorldZone>& Zones() const { return m_zones; }
     const std::vector<PlayerDef>& Players() const { return m_players; }
-    // The squad's player joins team 1, whatever team the map gives it.
-    void SetSquadPlayer(int32_t player);
+    // The squad's player joins team 1, whatever team the map gives it.  From a
+    // save, only when it has no team: the port's older saves have the map's.
+    void SetSquadPlayer(int32_t player, bool restored);
     // A random encounter's player for one force, on the team that goes with its
     // alignment.  Returns the player's index.
     int32_t AddEncounterPlayer(const EncounterForce& force);
     // Who the teams of an encounter are hostile to: everyone but themselves.
     void SetEncounterRelations();
-    // The same list, read straight from a map without loading its script.
-    static std::vector<PlayerDef> LoadPlayers(const std::string& misPath);
     const std::vector<TeamDef>& Teams() const { return m_teams; }
     const std::vector<SpeechNode>& Speech() const { return m_speech; }
-    // MILESTONE 18: `Scene::ClickSpeech` needs the `ActionSetClickSpeech`
-    // override, which is this table.
-    const std::unordered_map<int32_t, std::string>& ClickSpeechOverrides() const {
-        return m_clickSpeech;
-    }
     const std::vector<MinimapObj>& MinimapObjs() const { return m_mnobs; }
     // MILESTONE 13.  Non-const: the ambient records carry their own timers.
     std::vector<AmbientSound>& Ambients() { return m_ambients; }
@@ -412,9 +434,7 @@ public:
     // The campaign's variables as they stand when the mission starts: later
     // missions and the bunkers ask what earlier ones set.
     void SetCampaignVars(const std::map<std::string, std::string>& vars) { m_cvars = vars; }
-    // MILESTONE 12: a mid-mission save has to restore the objective list and
-    // the exit-grid flag as well as the variables.
-    void RestoreObjectives(const std::vector<Objective>& o) { m_objectives = o; }
+    // Restored from a save's `<sgd>` block.
     void SetExitGrids(bool on) { m_exitGrids = on; }
 
     // The running log of what the script did, newest last -- the milestone's
@@ -423,6 +443,8 @@ public:
 
     // A readable dump of every trigger, for `--triggers`.
     std::string Describe() const;
+    // Everything a save has to bring back, one line each, for `--cam dump`.
+    std::string DescribeState() const;
     // The parse summary line.
     const std::string& Info() const { return m_info; }
 
@@ -431,6 +453,11 @@ private:
     std::pair<int32_t, int32_t> RelationCell(int32_t a, int32_t b) const;
     void SetRelation(int32_t teamA, int32_t teamB, int32_t v);
     bool EvaluateCondition(Scene& scene, const ScriptObj& c);
+    // The speech and skill events raised since the last tick.
+    void EvaluateEvents(Scene& scene);
+    // A one-shot trigger that has fired, which the original deletes.
+    static bool Spent(const Trigger& t) { return !t.repeat && t.fireCount > 0; }
+    bool IsCompleted(const std::string& objective) const;
     // The ordinary path: run the actions of an armed trigger for one tick.
     void RunActions(Scene& scene, Trigger& t);
     // TriggerAction::PollTriggerCondition @0068c9a0.
@@ -454,6 +481,15 @@ private:
     std::string m_path, m_info;
     bool m_loaded = false;
 
+    // The sections as they were read.  `Save` copies what play doesn't change.
+    std::vector<uint8_t> m_sections;
+    size_t m_playerCountAt = 0;
+    ByteSpan m_timersAt, m_varsAt, m_alignAt, m_relationAt, m_triggersAt;
+    size_t m_restAt = 0;              // what follows the ambient music
+    uint8_t m_editorLevels[3] = {};   // World+0x403, the editor's level settings
+    uint8_t m_lightColours[24] = {};  // World+0x6d and +0x61, three floats each
+    bool m_minimapJammed = false;     // World+0x426, which nothing here reads yet
+
     std::vector<Trigger> m_triggers;
     int32_t m_startingHour = -1;
     std::vector<WorldZone> m_zones;
@@ -470,12 +506,10 @@ private:
     int64_t m_relationStepMs = 0;   // World+0x518, when they next drift
 
     std::map<std::string, std::string> m_vars, m_cvars;
-    std::vector<Objective> m_objectives;
+    std::vector<Objective> m_objectives;     // World+0x3e2, in the order added
+    std::vector<std::string> m_completed;    // World+0x3f2, the keys completed
     std::vector<std::pair<int32_t, std::string>> m_debrief;
     std::vector<FloatingText> m_bubbles;
-    // Set Click Speech / Set Random Speech: the node an entity says when
-    // clicked, and the pool it says at random.
-    std::unordered_map<int32_t, std::string> m_clickSpeech, m_randomSpeech;
     std::vector<std::string> m_pendingSpeechEvents;
     struct SkillEvent {
         std::string skill;
@@ -483,7 +517,6 @@ private:
     };
     std::vector<SkillEvent> m_pendingSkillEvents;
     const SkillEvent* m_skillEvent = nullptr;   // the one being evaluated
-    std::map<std::pair<int32_t, int32_t>, int32_t> m_playerKills;
     // The world's timer table (World+0x332).  It runs on the game clock, so
     // turn-based play holds every timer between turns.
     struct TimerState {

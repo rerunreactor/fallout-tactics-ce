@@ -366,52 +366,57 @@ bool Esh::SetNested(const std::string& name, const Esh& inner) {
 }
 
 
-void Esh::PutInt(const std::string& name, int32_t v) {
-    if (SetInt(name, v)) return;
+// A new record goes ahead of the "esbin" that ends every block the game
+// writes, with its name in the same width as the others.
+EshProp* Esh::Add(const std::string& name, uint32_t type, size_t size) {
     EshProp p;
     p.name = name;
-    p.type = kEshInt;
-    p.payload.assign(4, 0);
-    props.push_back(std::move(p));
+    p.type = type;
+    p.payload.assign(size, 0);
+    p.nameWide = !props.empty() && props.front().nameWide;
+    const bool closed = !props.empty() && props.back().name == "esbin";
+    return &*props.insert(props.end() - (closed ? 1 : 0), std::move(p));
+}
+
+void Esh::PutInt(const std::string& name, int32_t v) {
+    if (SetInt(name, v)) return;
+    Remove(name);
+    Add(name, kEshInt, 4);
     SetInt(name, v);
 }
 
 void Esh::PutBool(const std::string& name, bool v) {
     EshProp* p = FindMut(name);
-    if (p == nullptr) {
-        EshProp np;
-        np.name = name;
-        props.push_back(std::move(np));
-        p = &props.back();
-    }
+    if (p == nullptr) p = Add(name, kEshBool, 1);
     p->type = kEshBool;
     p->payload.assign(1, v ? 1 : 0);
 }
 
+void Esh::PutFloat(const std::string& name, float v) {
+    if (SetFloat(name, v)) return;
+    Remove(name);
+    Add(name, kEshFloat, 4);
+    SetFloat(name, v);
+}
+
 void Esh::PutFrame(const std::string& name, const float v[12]) {
     if (SetFrame(name, v)) return;
-    EshProp p;
-    p.name = name;
-    p.type = kEshFrame;
-    p.payload.assign(48, 0);
-    props.push_back(std::move(p));
+    Remove(name);
+    Add(name, kEshFrame, 48);
     SetFrame(name, v);
 }
 
 void Esh::PutString(const std::string& name, const std::string& v, uint32_t type) {
     EshProp* p = FindMut(name);
-    if (p == nullptr) {
-        EshProp np;
-        np.name = name;
-        np.type = type;
-        props.push_back(std::move(np));
-        p = &props.back();
-    }
+    if (p == nullptr) p = Add(name, type, 0);
     p->type = type;
     p->payload.clear();
-    const uint32_t n = static_cast<uint32_t>(v.size());
-    for (int i = 0; i < 4; ++i) p->payload.push_back(static_cast<uint8_t>((n >> (8 * i)) & 0xFF));
-    p->payload.insert(p->payload.end(), v.begin(), v.end());
+    WriteTaggedString(&p->payload, v, false);
+}
+
+void Esh::Remove(const std::string& name) {
+    const EshProp* p = Find(name);
+    if (p != nullptr) props.erase(props.begin() + (p - props.data()));
 }
 
 }  // namespace ft

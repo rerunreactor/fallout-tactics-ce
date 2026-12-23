@@ -122,8 +122,17 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
         m_world.entityFileEnd = saved.entityFileEnd;
         m_world.entityClassCount = saved.entityClassCount;
         m_world.entityRecordCount = saved.entityRecordCount;
-        m_world.saveGameTimeMs = saved.saveGameTimeMs;
-        m_world.saveHealedMs = saved.saveHealedMs;
+        m_world.version = saved.version;
+        m_world.saveState = saved.saveState;
+        // The tick is this program's own unit, so it comes from the clock the
+        // save's deadlines are set against, `World.realtime`.
+        m_ticks = std::llround(saved.saveState.realTimeSec * 1000.0 / kTickMs);
+    }
+    // The script comes before the entities, which need its players.  A map
+    // with no script loads all the same.
+    std::string scriptError;
+    if (m_script.Load(misPath, m_world.worldTail, m_world.version, &scriptError)) {
+        if (opt.saveWorld != nullptr) m_script.SetExitGrids(m_world.saveState.exitGrids);
     }
     m_tileIndex = std::make_unique<PathIndex>(opt.tileDir, "tiles/", ".til");
     m_spriteIndex = std::make_unique<PathIndex>(opt.spriteDir, "sprites/", ".spr");
@@ -212,8 +221,8 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
     // 2. Lighting (mapview/main.cpp step 1d).
     m_scene.enabled = opt.lights;
     // The clock goes on from the campaign's, or from the save's.
-    m_gameTimeMs = m_world.saveGameTimeMs > 0 ? m_world.saveGameTimeMs : opt.clockMs;
-    m_healedMs = m_world.saveGameTimeMs > 0 ? m_world.saveHealedMs : opt.healedMs;
+    m_gameTimeMs = m_world.saveState.gameTimeMs > 0 ? m_world.saveState.gameTimeMs : opt.clockMs;
+    m_healedMs = m_world.saveState.gameTimeMs > 0 ? m_world.saveState.healedMs : opt.healedMs;
     if (opt.haveTime) {
         // PORT ADDITION: `--time` moves it on to the next time it's that late.
         constexpr int32_t kDaySeconds = 24 * 3600;
@@ -412,17 +421,8 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
                   m_nav.nz, walkable, (long long)(maxX - minX), (long long)(maxY - minY));
     m_info = buf;
 
-    // MILESTONE 10: the scripting sections.  A map with none of them (an
-    // editor test map, a multiplayer map) loads exactly as before.
-    {
-        std::string serr;
-        if (m_script.Load(misPath, &serr)) {
-            if (m_haveSpawn) m_script.SetSquadPlayer(m_spawnPlayer);
-            m_info += "; " + m_script.Info();
-        } else {
-            m_info += "; script: " + serr;
-        }
-    }
+    if (m_haveSpawn) m_script.SetSquadPlayer(m_spawnPlayer, opt.saveWorld != nullptr);
+    m_info += "; " + (m_script.Loaded() ? m_script.Info() : "script: " + scriptError);
     // A few maps say what hour they start at, and the clock moves on to the
     // next time it's that hour (`World::UpdateWorldTimeAndLighting@004f2c10`).
     if (m_script.StartingHour() >= 0 && opt.saveWorld == nullptr && !opt.haveTime) {
@@ -569,15 +569,12 @@ void Scene::AddLiveEntities(size_t first, size_t last, size_t firstSquad) {
         // `.mis` itself.  Brahmin Wood writes them on every villager, captive,
         // the Elder and Hawkeye; `IsEntityValidTalkTarget @004a3070` reads the
         // first through `Entity::GetClickSpeechIDString` (vtable slot 507).
-        inst.esh.GetString("Click Speech", &e.clickSpeech);
-        inst.esh.GetString("Random Speech", &e.randomSpeech);
-        if (proto != nullptr) {
-            if (e.clickSpeech.empty()) {
-                proto->block.esh.GetString("Click Speech", &e.clickSpeech);
-            }
-            if (e.randomSpeech.empty()) {
-                proto->block.esh.GetString("Random Speech", &e.randomSpeech);
-            }
+        // A record that has one and leaves it empty has nothing to say.
+        if (!inst.esh.GetString("Click Speech", &e.clickSpeech) && proto != nullptr) {
+            proto->block.esh.GetString("Click Speech", &e.clickSpeech);
+        }
+        if (!inst.esh.GetString("Random Speech", &e.randomSpeech) && proto != nullptr) {
+            proto->block.esh.GetString("Random Speech", &e.randomSpeech);
         }
         e.label = inst.tagName.empty() ? inst.displayName : inst.tagName;
         if (e.label.empty()) {
@@ -624,6 +621,14 @@ void Scene::AddLiveEntities(size_t first, size_t last, size_t firstSquad) {
             if (open) {
                 e.action = "Opened";
                 e.doorOpen = true;
+                // A saved Auto Close door goes on waiting; see SaveObjectState.
+                int32_t lo = 0, hi = 0;
+                inst.esh.GetInt("NextGameThinkLo", &lo);
+                inst.esh.GetInt("NextGameThinkHi", &hi);
+                const int64_t at = (static_cast<int64_t>(hi) << 32) | static_cast<uint32_t>(lo);
+                if (e.doorAutoClose && at > 0) {
+                    e.doorCloseAtMs = m_ticks * kTickMs + std::max<int64_t>(at - m_gameTimeMs, 1);
+                }
             }
             // The lock: "Is Locked" (Door+0x1a8), "Is Lockable" (+0x1a9) and
             // "Chance to Unlock" (+0x1aa), all clear by default
@@ -1206,7 +1211,7 @@ void Scene::ResolveEntities() {
     // picks the slot isn't traced to the end.
     if (m_haveSpawn && (m_opt.campaignStart || !m_opt.squad.empty() ||
                         m_opt.saveWorld != nullptr)) {
-        const std::vector<PlayerDef> players = MissionScript::LoadPlayers(m_misPath);
+        const std::vector<PlayerDef>& players = m_script.Players();
         const bool spawnHuman = m_spawnPlayer >= 0 &&
                                 static_cast<size_t>(m_spawnPlayer) < players.size() &&
                                 players[static_cast<size_t>(m_spawnPlayer)].side == 2;
@@ -7523,14 +7528,10 @@ bool Scene::IsHostile(int32_t a, int32_t b) const {
     return Hostile(m_entities[static_cast<size_t>(a)], m_entities[static_cast<size_t>(b)]);
 }
 
-// `Entity::GetClickSpeechIDString`, entity vtable slot 507.  The stored
-// property, unless `ActionSetClickSpeech` has overwritten it this mission.
+// `Entity::GetClickSpeechIDString`, entity vtable slot 507.
 const std::string& Scene::ClickSpeech(int32_t index) const {
     static const std::string kNone;
     if (index < 0 || static_cast<size_t>(index) >= m_entities.size()) return kNone;
-    const auto& over = m_script.ClickSpeechOverrides();
-    auto it = over.find(index);
-    if (it != over.end()) return it->second;
     return m_entities[static_cast<size_t>(index)].clickSpeech;
 }
 
@@ -11506,6 +11507,66 @@ void Scene::StartMissionMusic() {
 // world that was loaded, with the runtime state written back into the entities'
 // own properties.
 // ---------------------------------------------------------------------------
+void Scene::SaveObjectState(const LiveEntity& e, const std::string& entPath, Esh* esh) const {
+    std::string err;
+    const EntProto* proto = entPath.empty() ? nullptr : m_protos->Get(entPath, &err);
+    const Esh* own = proto != nullptr ? &proto->block.esh : nullptr;
+    // Only what isn't already what a load would find: the record's value, else
+    // the `.ent`'s, else the class default.
+    auto putString = [&](const char* name, const std::string& now) {
+        std::string had;
+        if (!esh->GetString(name, &had) && own != nullptr) own->GetString(name, &had);
+        if (now != had) esh->PutString(name, now);
+    };
+    auto putBool = [&](const char* name, bool now) {
+        bool had = false;
+        if (!esh->GetBool(name, &had) && own != nullptr) own->GetBool(name, &had);
+        if (now != had) esh->PutBool(name, now);
+    };
+    putString("Click Speech", e.clickSpeech);
+    putString("Random Speech", e.randomSpeech);
+    int32_t player = -1;
+    esh->GetInt("Player Index", &player);
+    if (player != e.playerIndex) esh->PutInt("Player Index", e.playerIndex);
+    // These two come from the record alone; see kActivationProperties.
+    if (const ActivationProperty* ap = FindActivationProperty(e.className)) {
+        bool had = ap->initial;
+        esh->GetBool(ap->property, &had);
+        if (had != e.activeState) esh->PutBool(ap->property, e.activeState);
+    }
+    bool broken = false;
+    esh->GetBool("Broken", &broken);
+    if (broken != e.broken) esh->PutBool("Broken", e.broken);
+
+    if (e.isDoor) {
+        // A door on the move is saved as having arrived.
+        const bool open = e.action == "Opening" || e.action == "Opened";
+        putBool("Is Open", open);
+        putBool("Is Locked", e.isLocked);
+        // When it closes, Door+0x175 on the game clock, in the two halves
+        // `WriteEntityStreamIntPairScaled @005e5ad0` makes of a time.
+        int64_t left = 0;
+        if (e.doorAutoClose && e.action == "Opening") left = e.doorTimeOpenS * int64_t{1000};
+        if (e.doorAutoClose && e.action == "Opened" && e.doorCloseAtMs > 0) {
+            left = std::max<int64_t>(e.doorCloseAtMs - m_ticks * kTickMs, 1);
+        }
+        if (left > 0 || esh->Find("NextGameThinkLo") != nullptr) {
+            const int64_t at = left > 0 ? m_gameTimeMs + left : 0;
+            esh->PutInt("NextGameThinkLo", static_cast<int32_t>(at & 0xFFFFFFFF));
+            esh->PutInt("NextGameThinkHi", static_cast<int32_t>(at >> 32));
+        }
+    } else if (e.isContainer) {
+        const bool open = e.isOpen || e.action == "Opening";
+        bool had = false;
+        if (!esh->GetBool("Is Open", &had) && own != nullptr) own->GetBool("Is Open", &had);
+        if (had != open && !e.alwaysOpen) {
+            esh->PutBool("Is Open", open);
+            putString("Action", open ? "Opened" : "Closed");
+        }
+        putBool("Is Locked", e.isLocked);
+    }
+}
+
 bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out,
                            std::string* errorOut) {
     LayDroppedItems();
@@ -11688,6 +11749,7 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
         if (e.misIndex >= copy.entityFile.entities.size()) continue;
         Esh& esh = copy.entityFile.entities[e.misIndex].esh;
         if (e.isActor) refTo(&esh, "Vehicle", e.inVehicle);
+        SaveObjectState(e, copy.entityFile.entities[e.misIndex].entPath, &esh);
         if (!e.isVehicle) continue;
         refTo(&esh, "driver", e.driver);
         refTo(&esh, "gunner", e.gunner);
@@ -11696,7 +11758,6 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
             refTo(&esh, name.c_str(),
                   s < static_cast<int>(e.passengers.size()) ? e.passengers[static_cast<size_t>(s)] : -1);
         }
-        if (e.playerIndex >= 0) esh.PutInt("Player Index", e.playerIndex);
     }
     // The rounds left in a vehicle's gun go where a hand weapon's do: the
     // `Count` of the ammunition its turret's `Ammo` slot refers to, appended
@@ -11752,12 +11813,18 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
 
     // The clock: `<sgd>` +0x2e7 and `<SSG>` are seconds, and the port's tick is
     // `kTickMs` milliseconds (NOTES 2).
-    const float seconds = static_cast<float>(m_ticks) * (kTickMs / 1000.0f);
+    World::SaveState state;
+    state.tick = static_cast<int32_t>(m_ticks);
+    state.realTimeSec = static_cast<float>(m_ticks) * (kTickMs / 1000.0f);
+    state.gameTimeMs = m_gameTimeMs;
+    state.healedMs = m_healedMs;
+    state.firstDays = FirstDays();
+    state.exitGrids = m_script.ExitGridsOn();
     std::vector<std::string> strings;
     std::vector<std::vector<std::string>> groups;
+    copy.worldTail = m_script.Save(*this);
     const std::vector<uint8_t> prefix = World::BuildSavePrefix(
-        mapPath.empty() ? m_misPath : mapPath, seconds, static_cast<int32_t>(m_ticks),
-        seconds, m_gameTimeMs, m_healedMs, FirstDays(), strings, groups);
+        mapPath.empty() ? m_misPath : mapPath, state, strings, groups);
 
     return copy.BuildSaveWorld(out, prefix, errorOut);
 }

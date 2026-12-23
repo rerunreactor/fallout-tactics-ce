@@ -168,6 +168,56 @@ private:
     std::string m_error;
 };
 
+// The other direction, for the save files.
+struct Writer {
+    std::vector<uint8_t> b;
+    void Bytes(const void* p, size_t n) {
+        const uint8_t* q = static_cast<const uint8_t*>(p);
+        b.insert(b.end(), q, q + n);
+    }
+    void U8(uint8_t v) { b.push_back(v); }
+    void U16(uint16_t v) {
+        b.push_back(static_cast<uint8_t>(v & 0xFF));
+        b.push_back(static_cast<uint8_t>(v >> 8));
+    }
+    void U32(uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+    }
+    void I32(int32_t v) { U32(static_cast<uint32_t>(v)); }
+    void I64(int64_t v) {
+        U32(static_cast<uint32_t>(v & 0xFFFFFFFFu));
+        U32(static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFu));
+    }
+    void F32(float f) {
+        uint32_t u;
+        std::memcpy(&u, &f, 4);
+        U32(u);
+    }
+    // MILESTONE 24: the WIDE form.  Every string the shipped game writes into a
+    // `.sav` -- the `<saveh>` fields, the container's entry paths, the
+    // `<campaign>` fields, every entity property name -- carries bit 31 in its
+    // length prefix and is 16 bit on the wire.  This wrote the narrow form,
+    // which the original's tagged codec does accept, but the player's Load Game
+    // list still showed our row wrong and there is no reason to differ from the
+    // file the game itself produces.
+    void Str(const std::string& s, bool wide = true) {
+        U32(static_cast<uint32_t>(s.size()) | (wide ? 0x80000000u : 0));
+        for (char c : s) {
+            b.push_back(static_cast<uint8_t>(c));
+            if (wide) b.push_back(0);
+        }
+    }
+    void Token(const char* tag, int version) {
+        Bytes(tag, std::strlen(tag) + 1);
+        const std::string v = std::to_string(version);
+        Bytes(v.data(), v.size() + 1);
+    }
+    void StrVec(const std::vector<std::string>& v) {
+        I32(static_cast<int32_t>(v.size()));
+        for (const std::string& s : v) Str(s);
+    }
+};
+
 }  // namespace ft
 
 #endif  // FT_STREAM_H
