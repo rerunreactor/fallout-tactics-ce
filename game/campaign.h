@@ -98,7 +98,7 @@ struct SpecialMission {
     int32_t radius = 20;
     bool morph = false;      // "Should Morph": becomes a permanent core marker
     bool onceOnly = true;
-    bool used = false;       // runtime
+    bool used = false;       // runtime: met already, so off the list
     int32_t locX = -1, locY = -1;
 };
 
@@ -145,14 +145,14 @@ struct CampaignTile {
 // tile array: an 8-bit GREYSCALE Windows BMP, 2450 x 1292 in the shipped file,
 // which is exactly half the 4875 x 2550 world extent.  It is the TERRAIN SPEED
 // map, not the picture: `WWorldWindow::Update` samples it at
-// `pos * _DAT_007fd93c` (= 0.5, l.23104), divides the byte by 255
-// (`_DAT_007fd78c`, l.23115) and multiplies the travel step by the result;
-// below `_DAT_007fe074` the square is impassable and travel stops (l.23117).
+// `pos * 0.5` (0x007fd93c), divides the byte by 255 and multiplies the travel
+// step by the result; below 0.05 (0x007fe074) the ground is impassable and
+// travel stops.
 struct WorldTerrain {
     int32_t w = 0, h = 0;
     std::vector<uint8_t> grey;
     bool ok = false;
-    // The speed multiplier at a world-map pixel, 0..1.
+    // The speed multiplier at a world-map pixel, 0..1; 1 off the bitmap.
     float Speed(double px, double py) const;
 };
 
@@ -187,8 +187,6 @@ public:
     int32_t PixelW() const { return gridW * tilePx; }
     int32_t PixelH() const { return gridH * tilePx; }
     const CampaignTile* TileAtPixel(int32_t px, int32_t py) const;
-    // The core mission whose radius contains (px, py), or -1.
-    int32_t CoreAtPixel(int32_t px, int32_t py) const;
 };
 
 // ---------------------------------------------------------------------------
@@ -316,55 +314,66 @@ public:
     int32_t reputation = 0;
 
     // --- travel ----------------------------------------------------------
-    // `WWorldWindow::Update @006ba780` is a
-    // straight-line constant-speed lerp in world-map pixels:
+    // One frame of `WWorldWindow::Update @006ba780`:
     //
-    //   dt   = clamp(realSeconds, <= 0.1)                      l.23067-23069
-    //   step = dt * 30.0 * campaign.speed * terrain * K        l.23088-23092
-    //   pos += normalise(dest - pos) * step                    l.23094-23127
-    //   arrive when |pos - dest| < step on both axes           l.23131-23140
+    //   dt     = min(elapsed ms * 0.001, 0.1)
+    //   factor = speed * terrain * 1.75      (* 1.25 with the Pathfinder perk)
+    //   step   = dt * 30 * factor            world-map pixels
+    //   roll for an encounter, with `factor`, before moving
+    //   stop, without moving, if the terrain ahead is below 0.05
+    //   move; reveal the map; arrive when within `step` on both axes
     //
-    // 30.0 is `_DAT_0080afc0`, which milestone 8 already resolved
-    // (game/combat.h's kCloseBonus reads the same address).  `campaign.speed`
-    // is the serialized property `Campaign+0x23` and is 1.0f in the shipped
-    // `bos.cam`.  `terrain` is `WorldTerrain::Speed`.  K is `_DAT_0082daec`,
-    // an unresolved data global with no cross-reference anywhere in the dumps
-    // -- it is a PLACEHOLDER at 1.0 here, which makes the model 30 px/s on
-    // open ground and puts the whole 4,875 px map about three minutes across.
-    static constexpr double kBaseSpeed = 30.0;        // _DAT_0080afc0
-    static constexpr double kSpeedFactorK = 1.0;      // _DAT_0082daec, PLACEHOLDER
-    static constexpr double kMaxFrameSeconds = 0.1;   // _DAT_007ff0c8
-    // `_DAT_007fe074`: below this terrain multiplier the square is impassable
-    // and travel stops.  Unresolved; 1/255 (one grey level) is the smallest
-    // value that keeps every non-black square passable.
-    static constexpr float kImpassable = 1.0f / 255.0f;
-    // `_DAT_0082dae8`, the master encounter-probability scale used by both
-    // rolls (l.23260, l.23388, l.23397).  Unresolved and un-cross-referenced;
-    // PLACEHOLDER.
-    // With the roll's own shape -- (maxWeight/100) * K * step * 100 per tick,
-    // and a step of about one world pixel -- this value gives about one
-    // encounter per 500 pixels of travel on the shipped map's typical
-    // weight-15 square, i.e. roughly one every seven campaign tiles.
-    static constexpr double kEncounterScale = 1.5e-4;
-    // The encounter check runs on a global ~10 ms clock (l.23206-23210) --
-    // `_DAT_00809560 / _DAT_0082daf0`, the numerator inferred as 1000.0 from
-    // its use elsewhere as a seconds->ms factor.
-    static constexpr int64_t kEncounterTickMs = 10;
-    // `WWorldWindow__ProcessWorldMapTick @006bcaa0` l.24237: the marker blinks
-    // and the mission is entered on the eighth tick.
+    // `terrain` is `WorldTerrain::Speed`, so open ground goes by at 52.5
+    // pixels a second, and the 4,875-pixel map takes about a minute and a half.
+    static constexpr double kBaseSpeed = 30.0;        // 0x0080afc0
+    static constexpr double kTravelFactor = 1.75;     // 0x0082daec
+    static constexpr double kPathfinder = 1.25;       // 0x00809574
+    static constexpr double kMaxFrameSeconds = 0.1;   // 0x007ff0c8
+    static constexpr float kImpassable = 0.05f;       // 0x007fe074
+    // The constants of `TrySpawnRandomEncounter @006bad60`; see RollEncounter.
+    static constexpr double kEncounterScale = 0.004;  // 0x0082dae8
+    static constexpr double kWeightUnit = 10.0;       // 0x0082daf0
+    static constexpr double kExplorer = 1.5;          // 0x007ff268
+    // How often it rolls: every 1000 / 10 ms (0x00809560 / 0x0082daf0).
+    //
+    // PORT ADDITION: ten rolls a second is what this port keeps to.  The
+    // original means to, but rolls on every frame: its counter (0x008bdd50)
+    // starts at 0, gains 100 ms with each roll, and is compared with the
+    // milliseconds since the computer started, so it never catches up.  The
+    // 1.25 patch notes say what the counter is for: the frame rate should not
+    // alter the chance of an encounter.
+    static constexpr double kEncounterTickMs = 100.0;
+    // `WWorldWindow__ProcessWorldMapTick @006bcaa0`: the encounter's marker
+    // changes at once and then every 180 ms (0x008aeb28), and the eighth
+    // change starts the encounter.
     static constexpr int32_t kEncounterCountdown = 8;
+    static constexpr int64_t kEncounterBlinkMs = 180;
 
     void SetDestination(double px, double py);
     // One frame of world-map time.  `deltaMs` is real time; the return value
     // carries an encounter when one fires.
     EncounterRoll Step(double deltaMs);
+    // Its encounter roll: `factor` as above, `travelMs` of travel.
+    EncounterRoll RollEncounter(double factor, double travelMs);
     bool encountersEnabled = true;
+    // What the squad brings to travel.  The original works these out from its
+    // members as they leave a mission (@006a31d0): a vehicle's speed, whether
+    // anyone has the Pathfinder or the Explorer perk, and the best Outdoorsman
+    // skill.  Nothing sets them here yet: this port keeps no vehicle on the
+    // world map and has no screen for taking perks, and no shipped recruit
+    // starts with either perk.
     float speed = 1.0f;              // Campaign+0x23
-    bool alwaysEncounter = false;    // Campaign+0x22
+    bool pathfinder = false;         // Campaign+0x21
+    bool explorer = false;           // Campaign+0x22
     int32_t avoidChance = 0;         // Campaign+0x1c
     int32_t campaignLevel = 10;      // Campaign+0x18
-    int64_t encounterClock = 0;
+    double encounterClock = 0;       // ms of travel since the last roll
     double travelled = 0;
+    // The location whose radius contains (px, py), or -1.
+    int32_t CoreAtPixel(int32_t px, int32_t py) const;
+    // Meet a special encounter: it leaves the list, and one that "Should
+    // Morph" becomes a location.  Returns that location's index, or -1.
+    int32_t MeetSpecial(int32_t special);
     int32_t SquadLevel() const;
     // The MSVC LCG `WWorldWindow` seeds per window (l.24246): state = state *
     // 0x343fd + 0x269ec3, value = (state >> 16) & 0x7fff.

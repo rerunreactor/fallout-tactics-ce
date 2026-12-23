@@ -398,9 +398,9 @@ bool CampaignFile::Load(const std::string& path, std::string* errorOut) {
 
 float WorldTerrain::Speed(double px, double py) const {
     if (!ok) return 1.0f;
-    // `WWorldWindow::Update` l.23104-23116: sample at pos * 0.5, byte / 255.
+    // `WWorldWindow::Update @006ba780`: sample at pos * 0.5, byte / 255.
     const int32_t x = static_cast<int32_t>(px * 0.5), y = static_cast<int32_t>(py * 0.5);
-    if (x < 0 || y < 0 || x >= w || y >= h) return 0.0f;
+    if (x < 0 || y < 0 || x >= w || y >= h) return 1.0f;
     return static_cast<float>(grey[static_cast<size_t>(y) * w + x]) * (1.0f / 255.0f);
 }
 
@@ -422,7 +422,7 @@ const CampaignTile* CampaignFile::TileAtPixel(int32_t px, int32_t py) const {
     return &tiles[static_cast<size_t>(tx) * gridH + ty];
 }
 
-int32_t CampaignFile::CoreAtPixel(int32_t px, int32_t py) const {
+int32_t CampaignState::CoreAtPixel(int32_t px, int32_t py) const {
     for (size_t i = 0; i < cores.size(); ++i) {
         const CoreMission& c = cores[i];
         const int64_t dx = px - c.locX, dy = py - c.locY;
@@ -821,10 +821,14 @@ void CampaignState::SetDestination(double px, double py) {
     destX = std::max(0.0, std::min<double>(px, file.PixelW() - 1));
     destY = std::max(0.0, std::min<double>(py, file.PixelH() - 1));
     travelling = true;
-    destCore = file.CoreAtPixel(static_cast<int32_t>(destX), static_cast<int32_t>(destY));
+    destCore = CoreAtPixel(static_cast<int32_t>(destX), static_cast<int32_t>(destY));
     Logf("travel: (%.0f,%.0f) -> (%.0f,%.0f)%s", posX, posY, destX, destY,
          destCore >= 0 ? (" [" + cores[destCore].nameKey + "]").c_str() : "");
 }
+
+// What one step of `Rand()` is worth when it stands for a fraction of 1, as
+// the original has it (0x00808bb0): 1 / 32768, near enough.
+constexpr double kRandUnit = 3.0518e-05;
 
 // The MSVC LCG `WWorldWindow` uses for every campaign roll
 // (`TrySpawnRandomEncounter@006bad60`, `WWorldWindow::WWorldWindow__ProcessWorldMapTick@006bcaa0`).
@@ -851,36 +855,32 @@ void CampaignState::RevealFog(double px, double py) {
     }
 }
 
+// One frame of `WWorldWindow::Update @006ba780`; campaign.h has the constants.
 EncounterRoll CampaignState::Step(double deltaMs) {
     EncounterRoll out;
     if (!travelling) return out;
 
-    // `WWorldWindow::Update` l.23067-23127.
     const double dt = std::min(deltaMs * 0.001, kMaxFrameSeconds);
     const double dx = destX - posX, dy = destY - posY;
     const double len = std::sqrt(dx * dx + dy * dy);
-    if (len <= 0) {
+    // The terrain under the squad.  On impassable ground, where a location can
+    // put it, the squad sets off as if on open ground: the original resets the
+    // factor to 1 whenever such ground stops it.
+    float terrain = file.terrain.Speed(posX, posY);
+    if (terrain < kImpassable) terrain = 1.0f;
+    const double factor = speed * terrain * kTravelFactor * (pathfinder ? kPathfinder : 1.0);
+    const double stepLen = dt * kBaseSpeed * factor;
+    const double nx = len > 0 ? posX + dx / len * stepLen : posX;
+    const double ny = len > 0 ? posY + dy / len * stepLen : posY;
+
+    out = RollEncounter(factor, dt * 1000.0);
+    if (file.terrain.Speed(nx, ny) < kImpassable) {
         travelling = false;
+        Logf("travel stopped: impassable terrain at (%.0f,%.0f)", nx, ny);
         return out;
     }
-    const float terrain = file.terrain.Speed(posX, posY);
-    if (terrain < kImpassable) {
-        travelling = false;
-        Logf("travel stopped: impassable terrain at (%.0f,%.0f)", posX, posY);
-        return out;
-    }
-    const double stepLen = dt * kBaseSpeed * speed * terrain * kSpeedFactorK;
-    const double nx = posX + dx / len * stepLen;
-    const double ny = posY + dy / len * stepLen;
-    // l.23131-23140: the per-axis arrival test.
-    if (std::fabs(destX - nx) < stepLen && std::fabs(destY - ny) < stepLen) {
-        posX = destX;
-        posY = destY;
-        travelling = false;
-    } else {
-        posX = nx;
-        posY = ny;
-    }
+    posX = nx;
+    posY = ny;
     travelled += stepLen;
     // Campaign time.  `Campaign+0x48` is the int64 the save carries; nothing in
     // the dumps reads it, so the mapping from travel to the clock is this
@@ -888,52 +888,76 @@ EncounterRoll CampaignState::Step(double deltaMs) {
     // mission leg at a few hours and the whole map at a few days.
     timeMs += static_cast<int64_t>(stepLen * 60000.0);
     RevealFog(posX, posY);
+    if (std::fabs(destX - posX) < stepLen && std::fabs(destY - posY) < stepLen) {
+        travelling = false;
+    }
+    return out;
+}
 
-    // `TrySpawnRandomEncounter @006bad60`, called once per travel frame with
-    // the terrain-modified step as its argument (l.23103).
+// `TrySpawnRandomEncounter @006bad60`, once per travel frame.  The chance grows
+// with `factor`, the speed, so it comes to the same for each pixel travelled,
+// on fast ground and slow.
+EncounterRoll CampaignState::RollEncounter(double factor, double travelMs) {
+    EncounterRoll out;
     if (!encountersEnabled) return out;
-    encounterClock += static_cast<int64_t>(deltaMs);
+    encounterClock += travelMs;
     if (encounterClock < kEncounterTickMs) return out;
-    encounterClock = 0;
+    encounterClock -= kEncounterTickMs;
+
+    // Whether the squad is at least `margin` pixels outside every location's
+    // circle, known to the player or not.
+    auto clearOfCores = [&](int32_t margin) {
+        for (const CoreMission& c : cores) {
+            const double cx = posX - c.locX, cy = posY - c.locY;
+            if (static_cast<int32_t>(std::sqrt(cx * cx + cy * cy)) < c.radius + margin) {
+                return false;
+            }
+        }
+        return true;
+    };
+    // `IsPositionAwayFromEntities @006bad00`.
+    if (!clearOfCores(5)) return out;
 
     const CampaignTile* tile =
         file.TileAtPixel(static_cast<int32_t>(posX), static_cast<int32_t>(posY));
     if (tile == nullptr) return out;
 
-    // (a) The unique/special roll, l.23216-23300.  The original compares an
-    // integer `rand() % max(total, 100)` against a float accumulator scaled by
-    // the unresolved `_DAT_0082dae8`; with that constant missing the two sides
-    // are in different units, so the accumulator is normalised to a
-    // probability here and rolled the same way the force roll is.  That is a
-    // reconstruction, and it is the only way to keep the special rate sane.
+    // (a) The special encounters.  The roll is a whole number out of at least
+    // 100 and has to be below the running sum, so a square with any chance at
+    // all has at least one in 100.
     {
         int32_t total = 0;
-        for (int32_t c : tile->specialChance) total += c;
-        if (total > 0) {
-            const double k = alwaysEncounter ? 1.0 : kEncounterScale * stepLen;
-            const double roll = Rand() * (1.0 / 32767.0);
-            double acc = 0;
-            for (size_t i = 0; i < tile->specialChance.size() && i < file.specials.size(); ++i) {
-                acc += (tile->specialChance[i] / 100.0) * k;
-                if (roll < acc && !file.specials[i].used) {
-                    out.fired = true;
-                    out.special = static_cast<int32_t>(i);
-                    out.forceName = file.specials[i].nameKey;
-                    out.mapPath = file.specials[i].misPath;
-                    out.roll = static_cast<int32_t>(roll * 32767);
-                    out.threshold = static_cast<int32_t>(acc * 32767);
-                    file.specials[i].used = file.specials[i].onceOnly;
-                    travelling = false;
-                    Logf("special encounter: %s", out.mapPath.c_str());
-                    return out;
-                }
-            }
+        const size_t n = std::min(tile->specialChance.size(), file.specials.size());
+        for (size_t i = 0; i < n; ++i) {
+            if (!file.specials[i].used) total += tile->specialChance[i];
+        }
+        const int32_t roll = Rand() % std::max(total, 100);
+        const double unit = explorer ? kExplorer : factor * kEncounterScale * 100.0;
+        double acc = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const SpecialMission& sp = file.specials[i];
+            if (sp.used) continue;
+            acc += tile->specialChance[i] / kWeightUnit * unit;
+            if (roll >= acc) continue;
+            // `IsSpawnPointClear @006bac80`: one that becomes a location needs
+            // room for it, and without the room nothing happens at all.
+            if (sp.morph && !clearOfCores(sp.radius + 10)) return out;
+            out.fired = true;
+            out.special = static_cast<int32_t>(i);
+            out.forceName = sp.nameKey;
+            out.mapPath = sp.misPath;
+            out.roll = roll;
+            out.threshold = static_cast<int32_t>(std::ceil(acc));
+            travelling = false;
+            Logf("special encounter: %s", out.mapPath.c_str());
+            return out;
         }
     }
 
-    // (b) The random-force roll, l.23330-23503: only enabled forces count, the
-    // total and the maximum are clamped to [5, 50], and up to five forces are
-    // drawn.
+    // (b) The forces.  Five draws: the first is against the square's largest
+    // weight and decides whether anything comes up at all; the others, each
+    // against the sum of its weights, add a force apiece.  Both weights are
+    // held to 5..50, and only enabled forces count.
     int32_t total = 0, maxw = 0;
     for (size_t i = 0; i < tile->forceChance.size() && i < file.forces.size(); ++i) {
         if (!file.forces[i].enabled || tile->forceChance[i] <= 0) continue;
@@ -941,22 +965,26 @@ EncounterRoll CampaignState::Step(double deltaMs) {
         maxw = std::max(maxw, tile->forceChance[i]);
     }
     if (total <= 0) return out;
-    total = std::min(50, std::max(5, total));
-    maxw = std::min(50, std::max(5, maxw));
-
-    const double k = kEncounterScale * stepLen;
+    const double first =
+        std::min(50, std::max(5, maxw)) / kWeightUnit * factor * kEncounterScale;
+    const double more = std::min(50, std::max(5, total)) * kEncounterScale;
     for (int n = 0; n < 5; ++n) {
-        const double chance = (n == 0) ? (maxw / 100.0) * k * 100.0 : total * k;
-        out.threshold = static_cast<int32_t>(chance * 32767);
-        out.roll = Rand();
-        if (out.roll * (1.0 / 32767.0) >= chance) break;
+        const double chance = out.fired ? more : first;
+        const int32_t roll = Rand();
+        if (!out.fired) {
+            out.roll = roll;
+            out.threshold = static_cast<int32_t>(chance / kRandUnit);
+        }
+        if (roll * kRandUnit >= chance) {
+            if (!out.fired) return out;
+            continue;
+        }
         // Pick one enabled force by weight.
         int32_t pool2 = 0;
         for (size_t i = 0; i < tile->forceChance.size() && i < file.forces.size(); ++i) {
             if (!file.forces[i].enabled || tile->forceChance[i] <= 0) continue;
             pool2 += tile->forceChance[i];
         }
-        if (pool2 <= 0) break;
         int32_t pick = Rand() % pool2;
         for (size_t i = 0; i < tile->forceChance.size() && i < file.forces.size(); ++i) {
             const ForceDef& f = file.forces[i];
@@ -986,28 +1014,45 @@ EncounterRoll CampaignState::Step(double deltaMs) {
             break;
         }
     }
-    if (!out.fired) return out;
 
-    // `PickWeightedRandomEntryAtPosition` l.24271: the map comes from the same
-    // tile's third weight vector over the `landscapes` list.
+    // `PickWeightedRandomEntryAtPosition @006bab20`: the map, by the square's
+    // third list of weights.  The original takes the first map whose running
+    // sum is at least the roll, so a roll of 0 is always the first map.
+    const size_t maps = std::min(tile->landscapeChance.size(), file.landscapes.size());
     int32_t lpool = 0;
-    for (size_t i = 0; i < tile->landscapeChance.size() && i < file.landscapes.size(); ++i) {
-        lpool += std::max(0, tile->landscapeChance[i]);
-    }
-    if (lpool > 0) {
-        int32_t p = Rand() % lpool;
-        for (size_t i = 0; i < tile->landscapeChance.size() && i < file.landscapes.size(); ++i) {
-            p -= std::max(0, tile->landscapeChance[i]);
-            if (p < 0) {
-                out.mapPath = file.landscapes[i];
-                break;
-            }
-        }
+    for (size_t i = 0; i < maps; ++i) lpool += tile->landscapeChance[i];
+    const int32_t at = lpool > 0 ? Rand() % lpool : 0;
+    int32_t sum = 0;
+    for (size_t i = 0; i < maps; ++i) {
+        sum += tile->landscapeChance[i];
+        if (sum < at) continue;
+        out.mapPath = file.landscapes[i];
+        break;
     }
     travelling = false;
     Logf("encounter: %s on %s (%zu units)", out.forceName.c_str(), out.mapPath.c_str(),
          out.spawn.size());
     return out;
+}
+
+// The end of `WWorldWindow__ProcessWorldMapTick @006bcaa0` for a special
+// encounter.  One that "Should Morph", as every shipped one does, becomes a
+// location where the squad stands, already visited, so the squad can return.
+int32_t CampaignState::MeetSpecial(int32_t special) {
+    if (special < 0 || static_cast<size_t>(special) >= file.specials.size()) return -1;
+    SpecialMission& sp = file.specials[static_cast<size_t>(special)];
+    sp.used = sp.morph || sp.onceOnly;
+    if (!sp.morph) return -1;
+    CoreMission c;
+    c.nameKey = sp.nameKey;
+    c.misPath = sp.misPath;
+    c.locX = static_cast<int32_t>(posX);
+    c.locY = static_cast<int32_t>(posY);
+    c.radius = sp.radius;
+    c.state = MissionState::Visited;
+    c.specialMission = true;
+    cores.push_back(c);
+    return static_cast<int32_t>(cores.size()) - 1;
 }
 
 int32_t CampaignState::SquadLevel() const {

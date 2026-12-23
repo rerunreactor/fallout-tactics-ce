@@ -165,7 +165,7 @@ The offsets are in the original's `Campaign` object.
 | 3′ | string | | **Short form only.** The campaign file's path, `campaigns/bos.cam`. |
 | 4 | i32 w, i32 h, then w × h × i32 | `+0x1ad` | Fog of war, one value per tile. 0 means unexplored, which is drawn black. All 0 in `bos.cam`. |
 | 5 | string | `+0x10` | The current mission. In `bos.cam`, the starting map's path. In a save, the name of the embedded mission world, `user/$$current$$/<map>.sav`. |
-| 6 | i32 | `+0x1c` | Unknown. |
+| 6 | i32 | `+0x1c` | The squad's best Outdoorsman skill, for avoiding encounters. |
 | 7 | i64 | `+0x48` | The campaign clock. Nothing we've read uses it. |
 | 8 | i32 | | Number of string files. 0 in the files we've seen; a list may follow when it isn't. |
 | 9 | variable table | | The campaign variables. See [The variable table](#the-variable-table). |
@@ -181,14 +181,14 @@ The offsets are in the original's `Campaign` object.
 | 19 | i32 n, then n × { string tag, string `.ent` path, string operation } | `+0x171` | Recruit pool rules: `add` or `remove`. |
 | 20 | 2 × i32 | `+0x185`, `+0x195` | 0. |
 | 21 | 4 × i32 | | 0. |
-| 22 | 3 × u8 | | 0. |
+| 22 | 3 × u8 | `+0x20`–`+0x22` | Whether anyone in the squad has the Scout, Pathfinder and Explorer perks. |
 | 23 | i32 | `+0x58` | Unknown. |
 | 24 | string | `+0x69` | Empty. |
 | 25 | 6 × { string, i32 } | | No meaning. A shipped save holds empty strings, and uninitialised memory (`0xCDCDCDCD`) in the ints. |
-| 26 | f32 | `+0x23` | Travel speed multiplier, 1.0. |
+| 26 | f32 | `+0x23` | Travel speed multiplier: 1.0 on foot, more with a vehicle. |
 | 27 | u8 | `+0x5c` | Unknown. |
 | 28–29 | i32 n, then n strings | `+0xd1` | One entry in a shipped save: the current mission's name key in the locale files. |
-| 30 | i32 | `+0x18` | 10. Nothing we've read uses it. |
+| 30 | i32 | `+0x18` | The player character's level, 10 before the first mission. A random encounter's levels follow it. |
 | 31 | 2 × i32 | `+0xe1`, `+0xf1` | 0. |
 | 32 | i32 | `+0x14` | 1. |
 | 33 | i32 | `+0x209` | 1 in `bos.cam`, 70 in a shipped save. |
@@ -221,6 +221,8 @@ Each is an `<esh>` record.
 | Core | `Name` (a locale key), `MissionFile` (type 25), `Loc x` and `Loc y` (ints, in world-map pixels), `Radius` (int: how close the squad must come to arrive), `State` (type 9: `Covered`, `UnCovered` or `Visited`), and the bools `Is Bunker`, `vehicleMission` and `specialMission` |
 | Special | `Name`, `MissionFile`, `Radius`, `Should Morph`, `Once Only` |
 
+A special mission leaves the list when the squad meets it. One with `Should Morph` then joins the core missions, where the squad stood, with `specialMission` set (`WWorldWindow__ProcessWorldMapTick@006bcaa0`).
+
 ### `<random_force>` 2
 
 | Type | Field |
@@ -248,7 +250,7 @@ Each `<campaign_tile>` 2 record is one square of the world map:
 | `<zar>` | The square's picture. Present only if it has art. |
 
 - The world map's picture is these squares' pictures, laid out on the grid.
-- The bitmap after the tiles is an 8-bit greyscale terrain-speed map, at half the world map's resolution. Travel speed scales by the value under the squad divided by 255 (`WWorldWindow::Update@006ba780` samples at position × 0.5). Dark enough squares are impassable, below a threshold constant that isn't resolved.
+- The bitmap after the tiles is an 8-bit greyscale terrain-speed map, at half the world map's resolution. Travel speed scales by the value under the squad divided by 255 (`WWorldWindow::Update@006ba780` samples at position × 0.5). Below 0.05, the ground is impassable.
 - At run time, the game rebuilds the mission, force, landscape, character, quartermaster and recruit lists from `tables/campaign.txt`. It keeps only the positions from the `.cam` (`Campaign::LoadCampaignCoresSection@006a3f80` and its siblings).
 
 ## How our writer differs
@@ -259,7 +261,7 @@ Each `<campaign_tile>` 2 record is one square of the world map:
 |---|---|
 | Container | The same two entries, followed by a `<f2ce_roster>` 2 block of our own after the entry list. The original ignores bytes there. The block holds the roster, the backpacks, the recruit pool, the stock and a few campaign values. Version 2 adds each backpack item's Tag Name; version 1 still loads. |
 | `<saveh>` | The same fields. The pictures use our own fixed 3-3-2 colour palette. |
-| `<campaign>` 21 | The shipped field list, in the short form, with: <br>• the fog of war written as all zeros; <br>• the unknown fields written as 0 (rows 6, 23 and 28), and row 25 as empty strings and zeros; <br>• the movie lists empty. |
+| `<campaign>` 21 | The shipped field list, in the short form, with: <br>• the fog of war written as all zeros; <br>• rows 6 and 22 and the unknown fields (rows 23 and 27) written as 0, and row 25 as empty strings and zeros; <br>• the movie lists empty. |
 | `<sgd>` 5 | Only the clock, tick count and real time are filled in. The other fields are 0, apart from `+0x42b`, which is 1. The string tables are empty. |
 | `<SSG>` 1 | The second float is 0, and the last field repeats the tick count. |
 | Entities | The map's records, with updated positions (`frame`), hit points and action points. Worn items and loaded ammunition are added as new slots, which `Hand1`, `Hand2`, `Armour` and `Ammo` refer to; a seated gunner's `Hand1` is their own weapon, not the vehicle's gun. Who rides a vehicle is in each actor's `Vehicle` and the vehicle's `driver`, `gunner` and `seat0`–`seat6` references, the vehicle's side in its `Player Index`, and the rounds in its gun in the `Count` of its turret's `Ammo`, appended when the map gave it none. Names keep the narrow form the map used. Nothing else in a record changes: doors, switches, consoles, alarms, lights and containers keep the map's state, and containers, corpses and the ground keep the map's items. |
@@ -274,5 +276,4 @@ The original game hasn't yet been shown to load a save written this way. `mapvie
 - **More entries:** whether some saves hold more than two, and what they are.
 - **The string-file list** in the campaign block, when its count isn't 0.
 - **Tiles without art:** whether one is followed by anything. Every tile in `bos.cam` has art.
-- **The terrain-speed threshold.**
 - **The version 19 / 21 split**, which is inferred.

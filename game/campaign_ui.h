@@ -170,10 +170,9 @@ public:
     std::vector<SaveSlot> m_slots;
     int m_slotSel = 0;
     std::string m_status;
-    // The encounter marker `WWorldWindow__ProcessWorldMapTick` blinks while
-    // its eight-tick countdown runs.
+    // The encounter coming up, if any, and how often its marker has changed:
+    // `WWorldWindow__ProcessWorldMapTick @006bcaa0` starts it at the eighth.
     std::string m_encounterAt;
-    double m_encounterX = 0, m_encounterY = 0;
     int32_t m_countdown = 0;
 
     // What the last DrawWorldMap laid out, for the verification harness.

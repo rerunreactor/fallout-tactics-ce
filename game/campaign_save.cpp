@@ -394,14 +394,20 @@ void WriteCampaignSection(Writer& w, const CampaignState& s) {
                         ? "Visited"
                         : (c.state == MissionState::UnCovered ? "UnCovered" : "Covered")));
         prop("Is Bunker", 1, boolPay(c.isBunker));
+        if (c.specialMission) prop("specialMission", 1, boolPay(true));
         Writer doc;
         doc.Token("<esh>", 1);
         doc.I32(n);
         doc.Bytes(e.b.data(), e.b.size());
         w.Bytes(doc.b.data(), doc.b.size());
     }
-    w.I32(static_cast<int32_t>(s.file.specials.size()));
+    // Only the special missions still to come: the original drops each from
+    // the list as the squad meets it.
+    int32_t toCome = 0;
+    for (const SpecialMission& sp : s.file.specials) toCome += sp.used ? 0 : 1;
+    w.I32(toCome);
     for (const SpecialMission& sp : s.file.specials) {
+        if (sp.used) continue;
         Writer e;
         int32_t n = 0;
         auto prop = [&](const char* name, uint32_t type, const std::vector<uint8_t>& pay) {
@@ -680,7 +686,20 @@ bool ReadCampaignSection(Reader& r, CampaignState* s) {
                                                            : MissionState::Covered);
         }
         esh.GetBool("Is Bunker", &c.isBunker);
+        esh.GetBool("specialMission", &c.specialMission);
         s->cores.push_back(c);
+    }
+    // The special missions still to come; the squad has met the rest.
+    std::vector<std::string> toCome;
+    const int32_t ns = r.I32();
+    for (int32_t i = 0; i < ns; ++i) {
+        if (!esh.Read(r, &e)) return false;
+        std::string key;
+        esh.GetString("Name", &key);
+        toCome.push_back(key);
+    }
+    for (SpecialMission& sp : s->file.specials) {
+        sp.used = std::find(toCome.begin(), toCome.end(), sp.nameKey) == toCome.end();
     }
     // The remaining sections of the block are the campaign definition, which
     // the loader takes from the `.cam` it has already opened; they are skipped

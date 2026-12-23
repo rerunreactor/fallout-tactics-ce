@@ -780,8 +780,13 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
     {
         int32_t px, py;
         toScreen(s.posX, s.posY, &px, &py);
+        // While an encounter counts down, its two pictures take turns in the
+        // squad's place (`WWorldWindow::RenderWorldView @006bbb00`).
         const Art* pos = m_ui->Resources()->Image(
-            s.travelling ? "gui/misc/world_map_moving.zar" : "gui/misc/world_map_pos.zar");
+            !m_encounterAt.empty() ? (m_countdown % 2 == 0 ? "gui/misc/worldm/encounteralt.zar"
+                                                           : "gui/misc/worldm/encounter.zar")
+            : s.travelling         ? "gui/misc/world_map_moving.zar"
+                                   : "gui/misc/world_map_pos.zar");
         if (pos->ok) {
             c->Blit(*pos, px - pos->w / 2, py - pos->h / 2);
         } else {
@@ -789,13 +794,6 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
         }
         m_squadScreen[0] = px;
         m_squadScreen[1] = py;
-    }
-    if (!m_encounterAt.empty()) {
-        const Art* e = m_ui->Resources()->Image("gui/misc/worldm/encounter.zar");
-        int32_t px, py;
-        toScreen(m_encounterX, m_encounterY, &px, &py);
-        if (e->ok) c->Blit(*e, px - e->w / 2, py - e->h / 2);
-        else c->Fill(px - 6, py - 6, px + 6, py + 6, 0xFF0000);
     }
     c->SetClip(0, 0, W, H);
 

@@ -188,7 +188,8 @@ struct App {
     std::vector<uint8_t> pendingSaveWorld;
     int32_t camMissionCore = -1;
     EncounterRoll camPending;
-    int32_t camCountdown = 0;
+    int32_t camCountdown = 0;   // marker changes still to come before it starts
+    int64_t camBlinkMs = 0;     // until the next one
     SceneOptions camOpt;
 };
 
@@ -1618,7 +1619,6 @@ void CampaignBoot(const std::string& assetsDir) {
         return;
     }
     std::printf("campaign: %s\n", g.camp.file.info.c_str());
-    g.camp.rng = 1;
     LoadPrefabs();
     if (g.uiOn && g.ui.Ready()) g.ui.SetCampaignShell(true);
     // MILESTONE 20: the executable's own first screen is `WMainMenu`
@@ -2485,34 +2485,39 @@ void CampaignClick(int32_t x, int32_t y) {
 
 // One frame with a campaign screen up: no world, no mission scene.
 void CampaignFrame(int64_t deltaMs) {
-    if (g.camScreen == CampaignScreen::WorldMap && g.camp.travelling) {
+    if (g.camCountdown > 0) {
+        // `WWorldWindow__ProcessWorldMapTick @006bcaa0`: the marker switches
+        // between its two pictures, and the eighth change starts the encounter.
+        g.camBlinkMs -= deltaMs;
+        while (g.camCountdown > 0 && g.camBlinkMs <= 0) {
+            --g.camCountdown;
+            g.camBlinkMs += CampaignState::kEncounterBlinkMs;
+        }
+        g.camUi->m_countdown = CampaignState::kEncounterCountdown - g.camCountdown;
+        if (g.camCountdown == 0) {
+            g.camUi->m_encounterAt.clear();
+            const EncounterRoll r = g.camPending;
+            g.camPending = EncounterRoll();
+            const int32_t core = g.camp.MeetSpecial(r.special);
+            if (!r.mapPath.empty()) CampaignEnterMission(r.mapPath, core, r.spawn);
+        }
+    } else if (g.camScreen == CampaignScreen::WorldMap && g.camp.travelling) {
         const EncounterRoll r = g.camp.Step(static_cast<double>(deltaMs));
         if (r.fired) {
             g.camPending = r;
-            g.camCountdown = CampaignState::kEncounterCountdown;
+            g.camCountdown = CampaignState::kEncounterCountdown - 1;
+            g.camBlinkMs = CampaignState::kEncounterBlinkMs;
+            g.camUi->m_countdown = 1;
             g.camUi->m_encounterAt = r.forceName;
-            g.camUi->m_encounterX = g.camp.posX;
-            g.camUi->m_encounterY = g.camp.posY;
             g.camUi->SetStatus("encounter: " + r.forceName);
         } else if (!g.camp.travelling) {
-            const int32_t core = g.camp.file.CoreAtPixel(static_cast<int32_t>(g.camp.posX),
-                                                         static_cast<int32_t>(g.camp.posY));
+            const int32_t core = g.camp.CoreAtPixel(static_cast<int32_t>(g.camp.posX),
+                                                    static_cast<int32_t>(g.camp.posY));
             if (core >= 0) {
                 g.camUi->SetStatus("arrived at " +
                                    g.ui.Strings().Get(g.camp.cores[core].nameKey) +
                                    " -- click it to enter");
             }
-        }
-    }
-    // `WWorldWindow__ProcessWorldMapTick @006bcaa0`: the marker blinks for
-    // eight ticks and the mission is entered on the eighth (l.24237).
-    if (g.camCountdown > 0) {
-        if (--g.camCountdown == 0) {
-            g.camUi->m_encounterAt.clear();
-            if (!g.camPending.mapPath.empty()) {
-                CampaignEnterMission(g.camPending.mapPath, -1, g.camPending.spawn);
-            }
-            g.camPending = EncounterRoll();
         }
     }
     for (const std::string& l : g.camp.log) std::printf("CAMPAIGN %s\n", l.c_str());
@@ -2610,8 +2615,8 @@ void RunCamScript() {
     if (g.uiOn && g.ui.Ready()) g.ui.SetCampaignShell(true);
             }
             if (g.camScreen == CampaignScreen::Briefing && g.camUi->m_brief.brief.empty()) {
-                const int32_t core = g.camp.file.CoreAtPixel(static_cast<int32_t>(g.camp.posX),
-                                                             static_cast<int32_t>(g.camp.posY));
+                const int32_t core = g.camp.CoreAtPixel(static_cast<int32_t>(g.camp.posX),
+                                                        static_cast<int32_t>(g.camp.posY));
                 OpenBriefing(core >= 0 ? g.camp.cores[static_cast<size_t>(core)].misPath
                                        : std::string("campaigns/missions/core/mission01.mis"),
                              core);
@@ -2724,8 +2729,8 @@ void RunCamScript() {
             CampaignQuartermaster();
         } else if (verb == "enter") {
             const int32_t core = arg.empty()
-                                     ? g.camp.file.CoreAtPixel(static_cast<int32_t>(g.camp.posX),
-                                                               static_cast<int32_t>(g.camp.posY))
+                                     ? g.camp.CoreAtPixel(static_cast<int32_t>(g.camp.posX),
+                                                          static_cast<int32_t>(g.camp.posY))
                                      : g.camp.FindCore(arg);
             if (core >= 0) {
                 CampaignEnterMission(g.camp.cores[core].misPath, core, {});
@@ -4707,6 +4712,7 @@ static int RunGame(int argc, char** argv) {
     if (g.campaignMode) {
         g.camUi.reset(new CampaignUi(&g.ui));
         CampaignBoot(g.assetsDir);
+        g.camp.rng = combatSeed;
         if (g.camDump) {
             std::printf("%s\n", g.camp.file.info.c_str());
             std::printf("start: %s   squad marker (%.0f, %.0f)   terrain %dx%d\n",
