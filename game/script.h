@@ -80,6 +80,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "encounter.h"
 #include "esh.h"
 
 namespace game {
@@ -318,6 +319,11 @@ public:
     const std::vector<PlayerDef>& Players() const { return m_players; }
     // The squad's player joins team 1, whatever team the map gives it.
     void SetSquadPlayer(int32_t player);
+    // A random encounter's player for one force, on the team that goes with its
+    // alignment.  Returns the player's index.
+    int32_t AddEncounterPlayer(const EncounterForce& force);
+    // Who the teams of an encounter are hostile to: everyone but themselves.
+    void SetEncounterRelations();
     // The same list, read straight from a map without loading its script.
     static std::vector<PlayerDef> LoadPlayers(const std::string& misPath);
     const std::vector<TeamDef>& Teams() const { return m_teams; }
@@ -456,6 +462,7 @@ private:
     std::vector<std::string> m_ambientOverlays;
     int8_t m_align[9][9] = {};      // World+0x520, the map's
     int8_t m_relation[9][9] = {};   // World+0x571, as things stand
+    int32_t m_critterTeams = 0;     // how many forces of critters have come
     int64_t m_relationStepMs = 0;   // World+0x518, when they next drift
 
     std::map<std::string, std::string> m_vars, m_cvars;

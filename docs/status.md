@@ -102,7 +102,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - character selection with the five pregenerated characters;
   - Pip-Boy briefings and debriefs;
   - loading and end screens.
-- On the world map, the squad travels at the original's speed over the terrain-speed map, and random and special encounters come up at the original's odds. A special encounter becomes a place on the map.
+- On the world map, the squad travels at the original's speed over the terrain-speed map, and random and special encounters come up at the original's odds. A special encounter becomes a place on the map. The forces of a random one stand on its map 30 to 50 m from the squad, with the original's numbers, levels, colours and leftover gear. The good ones are the squad's friends, and everyone else fights everyone.
 - The bunker works: recruits, and the quartermaster's issue.
 - The squad carries over between missions.
 
@@ -191,7 +191,8 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Detection | Uses our scene lighting sampled at the feet. One branch of the formula is never taken. | Inputs approximated. |
 | Advance, retreat, flank, cover search, hearing combat | Fixed distances: 80% of weapon reach, a 60° flank, a 12-unit cover search, a 40 m hearing radius. | Reconstructions. |
 | Healing others, eating corpses, laying or disarming traps, raising alarms | Recognised, but do nothing. | Not ported. |
-| Random wandering | Gated on the map's `Rand Move` property, with a fixed stride and timing. | The original's flag is set only by the encounter spawner, and its stride isn't recovered. |
+| Random wandering | Gated on the `Rand Move` property, with a fixed stride and timing. The forces of a random encounter have it: the good, the bad and every fourth force drift towards the middle of the map, the others anywhere. | The original's flag is set only by the encounter spawner. Its stride isn't recovered, nor what the forces without the pull to the middle do. |
+| Levels in random encounters | Follow the level of the squad's first member. | The original goes by the player's own character, whom the port doesn't tell apart. |
 
 ### Mission scripting gaps
 
@@ -288,7 +289,7 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from those under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
 | Spending level-ups | Squad members level up with the original's ladder and gains, but there's no screen to pick perks or spend skill points, so they accumulate. |
-| Random encounter forces | The roll and its spawn list are computed, but the rolled force isn't placed on the encounter map. |
+| Saving in a random encounter | The people come back but not the sides they're on, so nobody is hostile after loading. |
 | Other campaigns | Only `bos.cam` loads. Custom single missions do load. |
 | Multi-level movement | Ctrl + click (force move to the same level) is accepted but ignored. |
 
@@ -316,7 +317,6 @@ None are open right now. Start with the bigger items below.
 | **The burst damage multiplier.** We apply the mode's multiplier, as `Weapon::GetMinDmg@005d9930` does. Two recordings disagree on whether the original's rolls include it. | Record a session with burst fire, using the current logger. See [difftest/README.md](../difftest/README.md). |
 | **Saving mission script state.** Write the live triggers, variables and timers, and restore them on load. | `Scene::WriteWorldSave`, `MissionScript`. Check the round trip with `mapview --resave`, and against a save from the original. |
 | **Testing our saves in the original.** | Copy a save written by `fotgame` into a separate copy of the game, and open it from Load Game. Report what happens. |
-| **Spawning random encounter forces.** | `World::SpawnRandomEncounterEntities@004f7690`; the ignored spawn list in `CampaignEnterMission`. |
 | **Squad formation geometry.** | `SpawnEntityGroupInFormation@004f5a10` and `ComputePlayerGroupCentroid@0049b770` aren't recovered yet. |
 | **Character creation and modification.** | `WCharacter@00458b40` in its create mode. The art ships with the game. `ui_screens.cpp` already draws the character sheet. |
 | **Front-end options and credits.** | `WOptionsGameMenu@004acfe0`, and the main menu's command handler. |

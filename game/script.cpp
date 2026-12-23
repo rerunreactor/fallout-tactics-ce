@@ -541,6 +541,27 @@ void MissionScript::SetSquadPlayer(int32_t player) {
     if (p.side == 2) p.team = 1;
 }
 
+// `World::SpawnRandomEncounterEntities @004f7690`: the good are on the squad's
+// team, the bad on the next, and each force of critters on one of its own while
+// there are any left.
+int32_t MissionScript::AddEncounterPlayer(const EncounterForce& force) {
+    PlayerDef p;
+    p.name = force.name;
+    p.side = 1;
+    if (force.align == "good") p.team = 1;
+    if (force.align == "bad") p.team = 2;
+    if (force.align == "critter") p.team = std::min(8, 3 + m_critterTeams++);
+    m_players.push_back(p);
+    return static_cast<int32_t>(m_players.size()) - 1;
+}
+
+void MissionScript::SetEncounterRelations() {
+    for (int a = 0; a < 9; ++a) {
+        for (int b = 0; b < 9; ++b) m_align[a][b] = a == b && a > 0 ? 1 : -10;
+    }
+    std::memcpy(m_relation, m_align, sizeof(m_relation));
+}
+
 // GetFactionRelationValue @00505880.
 int32_t MissionScript::Relation(int32_t a, int32_t b) const {
     const int32_t n = static_cast<int32_t>(m_players.size());

@@ -853,6 +853,34 @@ void Scene::AddLiveEntities(size_t first, size_t last, size_t firstSquad) {
     }
 }
 
+int32_t Scene::AddRecord(EntityInstance rec, const std::string& className) {
+    EntityFile& file = m_world.entityFile;
+    rec.className = className;
+    const auto cls = std::find(file.classNames.begin(), file.classNames.end(), className);
+    rec.classIndex = static_cast<int32_t>(cls - file.classNames.begin());
+    if (cls == file.classNames.end()) file.classNames.push_back(className);
+    rec.idB = 1;
+    EntitySlot row;
+    row.idB = 1;
+    row.classIndex = static_cast<uint16_t>(rec.classIndex);
+    file.slots.push_back(row);
+    rec.slot = static_cast<int32_t>(file.slots.size());
+    file.slotCount = static_cast<uint16_t>(file.slots.size() + 1);
+    m_slotIndex[rec.slot] = file.entities.size();
+    file.entities.push_back(std::move(rec));
+    file.liveCount = static_cast<uint16_t>(file.entities.size());
+    return static_cast<int32_t>(file.slots.size());
+}
+
+int32_t Scene::AddEntity(EntityInstance rec, const std::string& className) {
+    AddRecord(std::move(rec), className);
+    const size_t n = m_world.entityFile.entities.size(), before = m_entities.size();
+    AddLiveEntities(n - 1, n, n);
+    if (m_entities.size() == before) return -1;
+    RefreshEntityFrame(m_entities.back());
+    return static_cast<int32_t>(before);
+}
+
 // RECONSTRUCTION: at the feet of whoever dropped it.  What the original does
 // with the item once `WorldHandler::HandleLootItemQuantityPrompt@00477420` has
 // asked how many isn't traced.
@@ -860,12 +888,7 @@ void Scene::PutOnGround(const LiveEntity::InvItem& item, const int32_t world[3])
     std::string perr;
     const EntProto* proto = m_protos->Get(item.entPath, &perr);
     if (proto == nullptr) return;
-    EntityFile& file = m_world.entityFile;
     EntityInstance rec;
-    rec.className = proto->block.className.empty() ? item.cls : proto->block.className;
-    const auto cls = std::find(file.classNames.begin(), file.classNames.end(), rec.className);
-    rec.classIndex = static_cast<int32_t>(cls - file.classNames.begin());
-    if (cls == file.classNames.end()) file.classNames.push_back(rec.className);
     rec.entPath = item.entPath;
     rec.idB = 1;
     rec.hasFrame = true;
@@ -881,19 +904,205 @@ void Scene::PutOnGround(const LiveEntity::InvItem& item, const int32_t world[3])
     rec.esh.PutInt("Count", std::max(1, item.count));
     if (!item.tagName.empty()) rec.esh.PutString("Tag Name", item.tagName);
     rec.tagName = item.tagName;
-    EntitySlot row;
-    row.idB = 1;
-    row.classIndex = static_cast<uint16_t>(rec.classIndex);
-    file.slots.push_back(row);
-    rec.slot = static_cast<int32_t>(file.slots.size());
-    file.slotCount = static_cast<uint16_t>(file.slots.size() + 1);
-    const size_t n = file.entities.size();
-    m_slotIndex[rec.slot] = n;
-    file.entities.push_back(std::move(rec));
-    file.liveCount = static_cast<uint16_t>(file.entities.size());
-    const size_t before = m_entities.size();
-    AddLiveEntities(n, n + 1, n + 1);
-    if (m_entities.size() > before) RefreshEntityFrame(m_entities.back());
+    AddEntity(std::move(rec),
+              proto->block.className.empty() ? item.cls : proto->block.className);
+}
+
+// ---------------------------------------------------------------------------
+// A random encounter's forces.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Red, green and blue, then the two shine terms, as `sub_0061d490` fills the
+// tables at 008bd2e0, 008bd440 and 008bd4f8.
+constexpr float kSkinColours[8][5] = {
+    {255, 200, 120, 75, 50}, {200, 150, 90, 75, 50},  {125, 80, 20, 75, 50},
+    {50, 30, 10, 75, 50},    {255, 255, 125, 75, 50}, {255, 130, 130, 75, 50},
+    {160, 255, 130, 75, 50}, {255, 255, 255, 100, 100}};
+constexpr float kHairColours[9][5] = {
+    {255, 240, 20, 75, 50}, {220, 200, 100, 75, 50}, {150, 110, 50, 75, 50},
+    {100, 80, 35, 75, 50},  {255, 70, 35, 75, 50},   {255, 145, 20, 75, 50},
+    {45, 35, 15, 75, 50},   {0, 0, 0, 100, 100},     {255, 255, 255, 100, 100}};
+constexpr float kTeamColours[8][5] = {
+    {255, 255, 0, 50, 50},  {15, 150, 0, 50, 50}, {0, 35, 140, 50, 50},
+    {220, 130, 0, 75, 50},  {0, 160, 255, 25, 50}, {150, 0, 0, 50, 50},
+    {200, 120, 255, 50, 50}, {0, 0, 0, 50, 50}};
+
+void SetColour(EntityInstance* rec, int layer, const float colour[5]) {
+    ft::EshProp p;
+    p.name = kEntityColourNames[layer];
+    p.type = ft::kEshColour;
+    for (int k = 0; k < 5; ++k) {
+        rec->colour[layer][k] = colour[k] / (k < 3 ? 255.0f : 100.0f);
+    }
+    p.payload.resize(20);
+    std::memcpy(p.payload.data(), rec->colour[layer], 20);
+    rec->hasColour[layer] = true;
+    rec->esh.props.push_back(std::move(p));
+}
+
+}  // namespace
+
+// One unit, near a spot up to 10 m each way from its force's point and facing
+// away from the point (`World::SpawnRandomEncounterEntities @004f7690`, and
+// `sub_006ae030` for the looks and the pack).  Returns its slot, or -1 when
+// there's no room for it: the original gives up on it then.
+int32_t Scene::PlaceUnit(const EncounterUnit& unit, int32_t player, const float at[3],
+                         const float team[5]) {
+    std::string perr;
+    const EntProto* proto = m_protos->Get(unit.entPath, &perr);
+    if (proto == nullptr) {
+        std::fprintf(stderr, "  ENCOUNTER %s: %s\n", unit.entPath.c_str(), perr.c_str());
+        return -1;
+    }
+    const float dz = static_cast<float>(m_rng.Rand15() % 20 - 10);
+    const float dx = static_cast<float>(m_rng.Rand15() % 20 - 10);
+    EntityInstance rec;
+    rec.entPath = unit.entPath;
+    rec.hasFrame = true;
+    rec.playerIndex = player;
+    rec.pos[0] = at[0] + dx;
+    rec.pos[1] = at[1];
+    rec.pos[2] = at[2] + dz;
+    for (int k = 0; k < 3; ++k) {
+        rec.world[k] = static_cast<int32_t>(std::lround(rec.pos[k] * kEntityWorldScale));
+    }
+    float frame[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    for (int k = 0; k < 9; ++k) frame[k] = rec.rot[k];
+    for (int k = 0; k < 3; ++k) frame[9 + k] = rec.pos[k];
+    rec.esh.PutFrame("frame", frame);
+    rec.esh.PutString("EntPath", rec.entPath, 4);
+    rec.esh.PutInt("Player Index", player);
+    if (proto->block.className == "Actor") rec.esh.PutInt("Level", unit.level);
+    SetColour(&rec, 2, kSkinColours[m_rng.Rand15() % 8]);
+    SetColour(&rec, 1, kHairColours[m_rng.Rand15() % 9]);
+    std::string sprite;
+    proto->block.esh.GetString("Sprite", &sprite);
+    const LoadedSprite* ls = m_sprites->Get(sprite);
+    // The force's colour is for people, whom the original tells from animals by
+    // whether they can throw.  Each wears a shade of it.
+    if (ls->ok && std::any_of(ls->sprite.sequences.begin(), ls->sprite.sequences.end(),
+                              [](const Sequence& q) { return q.name == "StandAttackThrow"; })) {
+        float shade[5];
+        for (int k = 0; k < 5; ++k) {
+            shade[k] = team[k] + (k < 3 ? m_rng.Range(-0.25f, 0.25f) * 255.0f : 0.0f);
+        }
+        SetColour(&rec, 3, shade);
+    }
+    const int32_t index = AddEntity(std::move(rec), proto->block.className);
+    if (index < 0) return -1;
+    LiveEntity& e = m_entities[static_cast<size_t>(index)];
+    EntityFile& file = m_world.entityFile;
+    const int32_t slot = file.entities.back().slot;
+    int32_t wx = 0, wz = 0;
+    if (!FindNearestFreeGroundTile(e, e.world[0], e.world[2], &wx, &wz,
+                                   e.isActor ? kPlaceActorRings : kFreeTileRings)) {
+        m_entities.pop_back();
+        m_slotIndex.erase(slot);
+        file.entities.pop_back();
+        file.slots.pop_back();
+        file.slotCount = static_cast<uint16_t>(file.slots.size() + 1);
+        file.liveCount = static_cast<uint16_t>(file.entities.size());
+        return -1;
+    }
+    const int32_t wy = m_nav.surface[m_nav.Idx(m_nav.CellX(wx), m_nav.CellZ(wz))];
+    const float pos[3] = {static_cast<float>(wx) / kEntityWorldScale,
+                          static_cast<float>(wy) / kEntityWorldScale,
+                          static_cast<float>(wz) / kEntityWorldScale};
+    SetEntityWorldPos(e, pos);
+    SetFacingFromVector(e, pos[0] - at[0], pos[2] - at[2]);
+    RefreshEntityFrame(e);
+    // Luck decides what's left of the pack: one roll for the whole of it, and
+    // one an item, which goes if it's the higher.  Of a stack that stays, the
+    // item's roll is the percentage kept.
+    const int32_t keep = m_rng.Rand15() % 100;
+    std::vector<LiveEntity::InvItem> pack;
+    for (LiveEntity::InvItem& it : e.inventory) {
+        const int32_t roll = m_rng.Rand15() % 100;
+        if (keep < roll) continue;
+        if (it.count > 1) it.count = it.count * roll / 100;
+        if (it.count >= 1) pack.push_back(std::move(it));
+    }
+    e.inventory = std::move(pack);
+    // Weapons load after that, as the mission starts (see ResolveEntities).
+    LoadHands(index);
+    return slot;
+}
+
+void Scene::PlaceEncounter(const std::vector<EncounterForce>& forces) {
+    // The points from 30 to 50 m from the squad's, or, when there are none, any
+    // but the squad's.  The forces take the ones nearest to one picked at
+    // random, that one first.
+    std::vector<std::array<float, 3>> points, others;
+    float squad[3];
+    for (int k = 0; k < 3; ++k) squad[k] = static_cast<float>(m_spawn[k]) / kEntityWorldScale;
+    auto apart = [](const float* a, const float* b) {
+        const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+        return x * x + y * y + z * z;
+    };
+    for (const EntityInstance& p : m_world.entityFile.entities) {
+        if (p.className != "SpawnPoint" || !p.hasFrame) continue;
+        if (std::equal(p.world, p.world + 3, m_spawn)) continue;
+        const std::array<float, 3> at = {p.pos[0], p.pos[1], p.pos[2]};
+        const float d = apart(at.data(), squad);
+        others.push_back(at);
+        if (d > 30.0f * 30.0f && d < 50.0f * 50.0f) points.push_back(at);
+    }
+    if (points.empty()) points = others;
+    if (points.empty()) return;
+    const std::array<float, 3> first =
+        points[static_cast<size_t>(m_rng.Rand15()) % points.size()];
+    std::sort(points.begin(), points.end(),
+              [&](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+                  return apart(a.data(), first.data()) < apart(b.data(), first.data());
+              });
+
+    std::vector<int32_t> players;
+    for (size_t i = 0; i < forces.size() && i < points.size(); ++i) {
+        const int32_t player = m_script.AddEncounterPlayer(forces[i]);
+        players.push_back(player);
+        const float* team = kTeamColours[m_rng.Rand15() % 8];
+        size_t placed = 0;
+        for (const EncounterUnit& unit : forces[i].units) {
+            const int32_t slot = PlaceUnit(unit, player, points[i].data(), team);
+            if (slot < 0) continue;
+            ++placed;
+            if (!m_entities.back().isActor) continue;
+            EntityInstance ai;
+            ft::EshProp attached;
+            attached.name = "Attached";
+            attached.type = ft::kEshEntityRef;
+            attached.payload = {static_cast<uint8_t>(slot), static_cast<uint8_t>(slot >> 8), 1, 0};
+            ai.esh.props.push_back(attached);
+            AddRecord(std::move(ai), "BaseAI");
+        }
+        EntityInstance controller;
+        controller.playerIndex = player;
+        controller.esh.PutInt("Player Index", player);
+        ft::EshProp wander;
+        wander.name = "Rand Move";
+        wander.type = ft::kEshBool;
+        wander.payload = {1};
+        controller.esh.props.push_back(wander);
+        AddRecord(std::move(controller), "Controller");
+        Logf("encounter: %s (%s) at %.0f,%.0f, %zu of %zu units placed", forces[i].name.c_str(),
+             forces[i].align.c_str(), points[i][0] * kEntityWorldScale,
+             points[i][2] * kEntityWorldScale, placed, forces[i].units.size());
+    }
+    m_script.SetEncounterRelations();
+    LoadAI();
+    for (BaseAiState& s : m_ai) s.nextEngineThink = m_rng.Range(0.0f, 1.0f);
+    // The good, the bad and every fourth force head for the middle of the map as
+    // they wander (`Controller::SetControllerRandomMove @005283a0`).
+    // RECONSTRUCTION: the others wander where they are.
+    for (ControllerState& c : m_controllers) {
+        const auto at = std::find(players.begin(), players.end(), c.playerIndex);
+        if (at == players.end()) continue;
+        const int32_t t = m_script.Players()[static_cast<size_t>(c.playerIndex)].team;
+        c.haveCentre = t < 3 || (at - players.begin()) % 4 == 0;
+        c.centre[0] = static_cast<float>(m_nav.ox + m_nav.nx / 2) * kNavCell;
+        c.centre[2] = static_cast<float>(m_nav.oz + m_nav.nz / 2) * kNavCell;
+    }
 }
 
 // Items join the world between ticks: the list of entities may move in memory.
@@ -928,12 +1137,18 @@ void Scene::ResolveEntities() {
     // squad's slot (mapview/NOTES.md 19).
     for (const EntityInstance& e : m_world.entityFile.entities) {
         if (e.className == "SpawnPoint" && e.hasFrame) {
+            // An encounter's map has a score of them.  The squad's is the one
+            // of type "Revisit" (`World::SpawnRandomEncounterEntities
+            // @004f7690`).
+            std::string type;
+            e.esh.GetString("Type", &type);
+            if (m_haveSpawn && type != "Revisit") continue;
             m_spawnPlayer = e.playerIndex;
             for (int k = 0; k < 3; ++k) {
                 m_spawn[k] = e.world[k];
             }
             m_haveSpawn = true;
-            break;
+            if (type == "Revisit") break;
         }
     }
 
@@ -2406,7 +2621,7 @@ bool Scene::ActorBoxFree(const LiveEntity& e, int32_t wx, int32_t wz, bool ignor
 
 // `Entity::Entity_FindNearestFreeGroundTileAndReposition @00587690`, ported.
 bool Scene::FindNearestFreeGroundTile(const LiveEntity& e, int32_t wx, int32_t wz, int32_t* outX,
-                                      int32_t* outZ) const {
+                                      int32_t* outZ, int32_t rings) const {
     if (ActorBoxFree(e, wx, wz, false)) {
         *outX = wx;
         *outZ = wz;
@@ -2416,7 +2631,7 @@ bool Scene::FindNearestFreeGroundTile(const LiveEntity& e, int32_t wx, int32_t w
     // so a cell step and a world step are the same thing here.
     const int32_t cx = m_nav.CellX(wx), cz = m_nav.CellZ(wz);
     int32_t minX = cx, maxX = cx, minZ = cz, maxZ = cz;
-    for (int32_t ring = 0; ring < kFreeTileRings; ++ring) {
+    for (int32_t ring = 0; ring < rings; ++ring) {
         ++maxX;
         ++maxZ;
         --minX;

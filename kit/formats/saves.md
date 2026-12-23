@@ -230,7 +230,7 @@ A special mission leaves the list when the squad meets it. One with `Should Morp
 | string | Name. |
 | string | Alignment. |
 | i32 | Minimum size. |
-| i32 | Maximum size. The encounter's size is drawn between the two (`GenerateRandomEncounterSpawnList@006adcb0`). |
+| i32 | Maximum size. The force's size is drawn from the minimum up to, but not including, this (`GenerateRandomEncounterSpawnList@006adcb0`). |
 | u8 | Enabled. |
 | i32 n, then n strings | The members' `.ent` paths. |
 | i32 n, then n × i32 | The members' levels. |

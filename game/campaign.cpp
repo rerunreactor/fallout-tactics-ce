@@ -325,8 +325,8 @@ bool CampaignFile::Load(const std::string& path, std::string* errorOut) {
         ForceDef f;
         f.name = r.LengthPrefixedString();
         f.align = r.LengthPrefixedString();
-        f.minLevel = r.I32();
-        f.maxLevel = r.I32();
+        f.least = r.I32();
+        f.most = r.I32();
         f.enabled = r.U8() != 0;
         const int32_t np = r.I32();
         std::vector<std::string> paths;
@@ -535,8 +535,8 @@ bool CampaignTables::Load(const std::string& path, std::string* errorOut) {
             ForceDef f;
             f.name = Trim(h[0]);
             f.align = Trim(h[1]);
-            f.minLevel = std::atoi(h[2].c_str());
-            f.maxLevel = std::atoi(h[3].c_str());
+            f.least = std::atoi(h[2].c_str());
+            f.most = std::atoi(h[3].c_str());
             f.enabled = Lower(Trim(h[4])) != "false";
             f.cdCode = Trim(h[5]);
             for (size_t i = 1; i < g.size(); ++i) {
@@ -953,6 +953,33 @@ EncounterRoll CampaignState::Step(double deltaMs) {
     return out;
 }
 
+// `GenerateRandomEncounterSpawnList @006adcb0`.  The size is a whole number from
+// the smallest up to, but not including, the largest.  Each unit is drawn by its
+// weight, and its level goes up by its distance from the player character's, at
+// most 6, whichever of the two is higher.
+EncounterForce CampaignState::RollForce(const ForceDef& f) {
+    EncounterForce out;
+    out.name = f.name;
+    out.align = f.align;
+    int32_t weights = 0;
+    for (const ForceMember& m : f.members) weights += m.chance;
+    if (weights <= 0) return out;
+    const int32_t count = static_cast<int32_t>(
+        f.least + (f.most - f.least) * (Rand() * kRandUnit));
+    for (int32_t i = 0; i < count; ++i) {
+        const int32_t roll = Rand() % weights;
+        int32_t sum = 0;
+        for (const ForceMember& m : f.members) {
+            sum += m.chance;
+            if (roll >= sum) continue;
+            const int32_t apart = std::min(6, std::abs(m.level - campaignLevel));
+            out.units.push_back({m.entPath, std::max(1, m.level + apart)});
+            break;
+        }
+    }
+    return out;
+}
+
 // `TrySpawnRandomEncounter @006bad60`, once per travel frame.  The chance grows
 // with `factor`, the speed, so it comes to the same for each pixel travelled,
 // on fast ground and slow.
@@ -1052,24 +1079,7 @@ EncounterRoll CampaignState::RollEncounter(double factor, double travelMs) {
             if (pick >= 0) continue;
             out.fired = true;
             out.forceName = out.forceName.empty() ? f.name : out.forceName + "+" + f.name;
-            // `GenerateRandomEncounterSpawnList @006adcb0` l.21519-21580: a
-            // count in [min, max], each member drawn by its `appearance
-            // chance` weight, its level nudged toward the campaign level.
-            const int32_t lo = std::max(0, f.minLevel), hi = std::max(1, f.maxLevel);
-            const int32_t count = lo + (hi > lo ? Rand() % (hi - lo + 1) : 0);
-            int32_t wsum = 0;
-            for (const ForceMember& m : f.members) wsum += std::max(0, m.chance);
-            for (int32_t c = 0; c < count && wsum > 0; ++c) {
-                int32_t p = Rand() % wsum;
-                for (const ForceMember& m : f.members) {
-                    p -= std::max(0, m.chance);
-                    if (p < 0) {
-                        out.spawn.push_back(m.entPath);
-                        out.spawnLevel.push_back(std::max(1, m.level));
-                        break;
-                    }
-                }
-            }
+            out.forces.push_back(RollForce(f));
             break;
         }
     }
@@ -1089,8 +1099,9 @@ EncounterRoll CampaignState::RollEncounter(double factor, double travelMs) {
         break;
     }
     travelling = false;
-    Logf("encounter: %s on %s (%zu units)", out.forceName.c_str(), out.mapPath.c_str(),
-         out.spawn.size());
+    size_t units = 0;
+    for (const EncounterForce& f : out.forces) units += f.units.size();
+    Logf("encounter: %s on %s (%zu units)", out.forceName.c_str(), out.mapPath.c_str(), units);
     return out;
 }
 
