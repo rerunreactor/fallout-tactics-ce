@@ -1691,7 +1691,6 @@ void CampaignNewGame() {
     // stock before the first mission instead of walking into Brahmin Wood
     // unarmed.
     IssueStartingGear();
-    g.camp.RevealFog(g.camp.posX, g.camp.posY);
     g.camScreen = CampaignScreen::WorldMap;
     g.camUi->SetStatus("New campaign. Travel to a location and click it to enter.");
     std::printf("campaign: new game, squad %zu, pool %zu, stock %zu\n",
@@ -2600,7 +2599,11 @@ void CampaignFrame(int64_t deltaMs) {
         case CampaignScreen::Custom: g.camUi->DrawListMenu(&c, g.W, g.H); break;
         case CampaignScreen::CharSelect: g.camUi->DrawCharSelect(&c, g.W, g.H); break;
         case CampaignScreen::Briefing: g.camUi->DrawBriefing(&c, g.W, g.H); break;
-        case CampaignScreen::WorldMap: g.camUi->DrawWorldMap(&c, g.W, g.H, g.camp); break;
+        case CampaignScreen::WorldMap:
+            // The original's map window does this as it opens (`WWorldMapWindow@006b93f0`).
+            g.camp.RevealFog(g.camp.posX, g.camp.posY);
+            g.camUi->DrawWorldMap(&c, g.W, g.H, g.camp);
+            break;
         case CampaignScreen::Recruit: g.camUi->DrawRecruit(&c, g.W, g.H, g.camp); break;
         case CampaignScreen::SaveGame: g.camUi->DrawSaveLoad(&c, g.W, g.H, true); break;
         case CampaignScreen::LoadGame: g.camUi->DrawSaveLoad(&c, g.W, g.H, false); break;

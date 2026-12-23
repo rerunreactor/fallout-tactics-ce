@@ -888,20 +888,21 @@ int32_t CampaignState::Rand() {
     return static_cast<int32_t>((rng >> 16) & 0x7fff);
 }
 
-// `RevealFogOfWarAroundTile` (l.23129).  Its body is in no dump; what is
-// recoverable is that it takes the squad's tile and that `RenderWorldView`
-// blacks out a tile whose `fog` is 0 (l.23925 / l.24116).  The radius of one
-// tile is this port's.
+// `RevealFogOfWarAroundTile@006a3e60`: the squad's own tile becomes known, 2,
+// and the ones around it at least seen, 1.  With the Scout perk both reach a
+// tile further.
 void CampaignState::RevealFog(double px, double py) {
     if (file.tilePx <= 0) return;
     const int32_t tx = static_cast<int32_t>(px) / file.tilePx;
     const int32_t ty = static_cast<int32_t>(py) / file.tilePx;
-    for (int32_t dy = -1; dy <= 1; ++dy) {
-        for (int32_t dx = -1; dx <= 1; ++dx) {
+    const int32_t known = scout ? 1 : 0, seen = known + 1;
+    for (int32_t dy = -seen; dy <= seen; ++dy) {
+        for (int32_t dx = -seen; dx <= seen; ++dx) {
             const int32_t x = tx + dx, y = ty + dy;
             if (x < 0 || y < 0 || x >= file.gridW || y >= file.gridH) continue;
             CampaignTile& t = file.tiles[static_cast<size_t>(x) * file.gridH + y];
-            if (t.fog == 0) t.fog = 1;
+            const int32_t to = std::max(std::abs(dx), std::abs(dy)) <= known ? 2 : 1;
+            t.fog = std::max(t.fog, to);
         }
     }
 }

@@ -690,8 +690,8 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
 
     // The world picture is the campaign's own 65 x 34 grid of 75 px `<zar>`
     // tiles, drawn 1:1 -- `WWorldWindow::RenderWorldView @006bbb00` blits one
-    // cached icon per tile and blacks out any whose fog word is 0
-    // (l.23925 / l.24116).
+    // cached icon per tile, none where the fog word is 0, and at half light
+    // (DAT_008bde38) where it is 1.
     const CampaignFile& f = s.file;
     int32_t ox = static_cast<int32_t>(s.posX) - vw / 2;
     int32_t oy = static_cast<int32_t>(s.posY) - vh / 2;
@@ -721,13 +721,14 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
                     continue;
                 }
                 const int32_t aw = t.artW, ah = t.artH;
+                const int32_t dim = t.fog == 1 ? 1 : 0;
                 for (int32_t y = 0; y < ah; ++y) {
                     for (int32_t x = 0; x < aw; ++x) {
                         const uint8_t* q = art->data() + (static_cast<size_t>(y) * aw + x) * 4;
                         if (q[3] == 0) continue;
                         c->Pixel(px + x, py + y,
-                                 (static_cast<uint32_t>(q[0]) << 16) |
-                                     (static_cast<uint32_t>(q[1]) << 8) | q[2],
+                                 (static_cast<uint32_t>(q[0] >> dim) << 16) |
+                                     (static_cast<uint32_t>(q[1] >> dim) << 8) | (q[2] >> dim),
                                  255);
                     }
                 }
