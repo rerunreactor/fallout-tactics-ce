@@ -6351,8 +6351,8 @@ bool Scene::MoveToward(BaseAiState& s, float wx, float wz, bool run) {
 // The final boss (`Actor::IsCyborgGeneral @0056c8a0`, by its sprite) steps
 // through its weapon's modes instead, each time it has used up 0 to 3 rounds.
 //
-// Before that it sees to the hands (`AiChooseHand`).  Not ported: taking a
-// better weapon from the pack or the ground (`SphereSearch_2 @005224c0`).
+// Before that it sees to the hands (`AiChooseHand`) and looks for a better
+// weapon (`AiFindWeapon`).
 // ---------------------------------------------------------------------------
 
 // `Actor::CanUseItem @00558f60` for a weapon.  Weapon Handling counts as 3
@@ -6411,11 +6411,73 @@ void Scene::AiChooseHand(int32_t entity) {
     Logf("%s changes hands: %s", e.label.c_str(), e.weapon.displayName.c_str());
 }
 
+// `SphereSearch_2 @005224c0`: the weapon with the best hit chance among those in
+// the pack and then those lying within reach, the last of equals.  When it
+// reaches further than the one in hand, it takes its place.
+void Scene::AiFindWeapon(BaseAiState& s) {
+    LiveEntity& e = m_entities[static_cast<size_t>(s.entity)];
+    if (e.gunnerHolds >= 0) return;
+    const WeaponDef held = e.weapon;
+    const int32_t heldRounds = e.ammo;
+    int32_t best = 0, inPack = -1, onGround = -1;
+    WeaponDef found;
+    auto rate = [&](const LiveEntity::InvItem& item, int32_t packIndex, int32_t entity) {
+        if (item.cls != "Weapon") return;
+        // Judged as if it were in the hand, not yet loaded.
+        e.weapon = HeldWeapon(item);
+        e.ammo = 0;
+        if (!HandUsable(e, e.handSelected)) return;
+        HitTerms terms;
+        const int32_t chance =
+            ComputeHitChance(s.entity, s.currentTarget, &terms) ? terms.total : 0;
+        if (chance >= best) {
+            best = chance;
+            inPack = packIndex;
+            onGround = entity;
+            found = e.weapon;
+        }
+    };
+    for (size_t i = 0; i < e.inventory.size(); ++i) {
+        rate(e.inventory[i], static_cast<int32_t>(i), -1);
+    }
+    const float reach =
+        static_cast<float>(e.bbox[0] + e.bbox[2]) * k::kMetresPerUnit * 0.25f + 2.0f;
+    for (size_t i = 0; i < m_entities.size(); ++i) {
+        const LiveEntity& t = m_entities[i];
+        if (!t.isCollectable || !t.lootable || t.hidden) continue;
+        bool near = true;
+        for (int k = 0; k < 3; ++k) near &= std::fabs(t.wpos[k] - e.wpos[k]) <= reach;
+        if (near) rate(t.item, -1, static_cast<int32_t>(i));
+    }
+    e.weapon = held;
+    e.ammo = heldRounds;
+    if (inPack < 0 && onGround < 0) return;
+    const WeaponMode* now = e.weapon.Mode();
+    if (found.Mode() == nullptr) return;
+    if (now != nullptr && found.Mode()->maxRange <= now->maxRange) return;
+
+    if (onGround >= 0) {
+        // It joins the end of the pack, or a stack of its kind.
+        LiveEntity& t = m_entities[static_cast<size_t>(onGround)];
+        const std::string path = t.item.entPath;
+        TakeFromGround(e, t);
+        for (size_t i = 0; i < e.inventory.size(); ++i) {
+            if (e.inventory[i].entPath == path) inPack = static_cast<int32_t>(i);
+        }
+    }
+    // What the hand held goes to the pack first, behind everything in it.
+    if (!e.HandUnarmed(e.handSelected) && e.weapon.valid) {
+        MoveItem(s.entity, e.handSelected, 3 + static_cast<int32_t>(e.inventory.size()), nullptr);
+    }
+    MoveItem(s.entity, 3 + inPack, e.handSelected, nullptr);
+}
+
 void Scene::AiChooseWeaponMode(BaseAiState& s) {
     const double now = static_cast<double>(m_ticks) * 0.07;
     if (now < s.nextWeaponChoice) return;
     s.nextWeaponChoice = now + 2.0;
     AiChooseHand(s.entity);
+    AiFindWeapon(s);
     LiveEntity& e = m_entities[static_cast<size_t>(s.entity)];
     WeaponDef& w = e.weapon;
     if (w.NumModes() == 0) return;
@@ -9777,6 +9839,25 @@ std::vector<int32_t> Scene::GroundItems() const {
     return out;
 }
 
+void Scene::TakeFromGround(LiveEntity& a, LiveEntity& t) {
+    const bool wasEncumbered = IsEncumbered(a);
+    AddToInventory(a, t.item);
+    Logf("%s picks up %s%s", a.ShownName().c_str(), t.item.displayName.c_str(),
+         t.item.count >= 2 ? Fmt(" x%d", t.item.count).c_str() : "");
+    if (!wasEncumbered && IsEncumbered(a)) Logf("%s is encumbered.", a.ShownName().c_str());
+    // The ground entity is consumed.  `SplitAndRemoveEntityForPickup
+    // @00508760` splits the stack first when only part of it is taken; the
+    // whole stack is taken here, so the entity goes.
+    // `SplitAndRemoveEntityForPickup @00508760` removes the world entity
+    // once the whole stack has been taken.  There is no entity-destruction
+    // path in this port, so the sprite is dropped and the entity stops
+    // being pickable, drawn and hit-tested.
+    t.isCollectable = false;
+    t.lootable = false;
+    t.hidden = true;
+    t.taken = true;
+}
+
 void Scene::OpenLoot(int32_t target, int32_t actor, bool steal) {
     m_lootTarget = target;
     m_lootActor = actor;
@@ -9955,22 +10036,7 @@ bool Scene::UseEntity(int32_t actor, int32_t target, std::string* whyNot, bool* 
         } else {
             a.nextThinkMs = m_ticks * kTickMs;
         }
-        const bool wasEncumbered = IsEncumbered(a);
-        AddToInventory(a, t.item);
-        Logf("%s picks up %s%s", a.ShownName().c_str(), t.item.displayName.c_str(),
-             t.item.count >= 2 ? Fmt(" x%d", t.item.count).c_str() : "");
-        if (!wasEncumbered && IsEncumbered(a)) Logf("%s is encumbered.", a.ShownName().c_str());
-        // The ground entity is consumed.  `SplitAndRemoveEntityForPickup
-        // @00508760` splits the stack first when only part of it is taken; the
-        // whole stack is taken here, so the entity goes.
-        // `SplitAndRemoveEntityForPickup @00508760` removes the world entity
-        // once the whole stack has been taken.  There is no entity-destruction
-        // path in this port, so the sprite is dropped and the entity stops
-        // being pickable, drawn and hit-tested.
-        t.isCollectable = false;
-        t.lootable = false;
-        t.hidden = true;
-        t.taken = true;
+        TakeFromGround(a, t);
         return true;
     }
 
@@ -10710,6 +10776,27 @@ bool Scene::CanWear(int32_t entity, const LiveEntity::InvItem& item) const {
     return ArmourUsable(e, a);
 }
 
+// The weapon an item becomes in a hand, in its strongest mode, as
+// `Weapon::ApplyEquip @005d9790` leaves it.  An item in a pack may carry no more
+// than its identity, so the rest is read from its own `.ent`.
+WeaponDef Scene::HeldWeapon(const LiveEntity::InvItem& item) const {
+    WeaponDef w = item.weapon;
+    if (!w.valid) {
+        std::string perr;
+        const EntProto* proto = m_protos->Get(item.entPath, &perr);
+        if (proto != nullptr) ReadWeapon(proto->block.esh, &w);
+    }
+    if (!w.valid) {
+        w.valid = true;
+        w.displayName = item.displayName;
+        w.itemType = item.itemType;
+    }
+    if (w.path.empty()) w.path = item.entPath;
+    w.tagName = item.tagName;
+    w.SelectStrongestMode();
+    return w;
+}
+
 bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyNot) {
     auto fail = [&](const char* why) {
         if (whyNot != nullptr) *whyNot = why;
@@ -10792,21 +10879,7 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
     // Put it in.  A weapon or armour that came out of the inventory has to be
     // re-read from its own `.ent`: the list only carries the identity.
     if (to == 0 || to == 1) {
-        WeaponDef w = item.weapon;
-        if (!w.valid) {
-            std::string perr;
-            const EntProto* proto = m_protos->Get(item.entPath, &perr);
-            if (proto != nullptr) ReadWeapon(proto->block.esh, &w);
-        }
-        if (!w.valid) {
-            w.valid = true;
-            w.displayName = item.displayName;
-            w.itemType = item.itemType;
-            w.path = item.entPath;
-        }
-        w.tagName = item.tagName;
-        w.SelectStrongestMode();   // `Weapon::ApplyEquip @005d9790`
-        e.Hand(to) = w;
+        e.Hand(to) = HeldWeapon(item);
         e.HandUnarmed(to) = false;
         e.HandAmmo(to) = 0;
         LoadHand(e, to);
