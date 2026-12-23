@@ -1340,7 +1340,9 @@ private:
     int32_t RollBurstCritical(const LiveEntity& e, const LiveEntity& target, int32_t chance);
     // Destroy On Use: the held weapon is gone, and the hand takes another
     // from a matching stack in the pack, or falls back to the unarmed attack.
-    void UseUpHeldWeapon(LiveEntity& e);
+    void UseUpHeldWeapon(LiveEntity& e, const char* how);
+    // A weapon in a hand, as an item.
+    static LiveEntity::InvItem HeldItem(const WeaponDef& w);
     // A weapon with a damage radius: where it explodes, then the blast.
     void ResolveBlast(LiveEntity& e, LiveEntity& aim, const HitTerms& terms, float apBefore,
                       int32_t ammoBefore);

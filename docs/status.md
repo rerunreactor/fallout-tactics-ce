@@ -44,6 +44,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - the shotgun cone's range multiplier;
   - blasts: grenades, rockets and the other weapons with a damage radius hit everyone within it, the thrower included, and each target rolls its own chance. A missed throw or rocket still explodes, off target;
   - weapons that are used up, such as grenades and molotovs: one is held, and after each throw the hand takes another from the pack;
+  - thrown knives, spears, rocks, darts and chakrams leave the hand, which takes another from the pack. The thrown one lands at the target's feet, hit or miss, and can be picked up again;
   - damage, armour and ammunition variants;
   - action-point costs;
   - the turn queue;
@@ -278,7 +279,6 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
 | Enemies' weapons | Enemies pick a mode, but they don't swap hands, put an empty weapon away, or take a better one from the pack or the ground (the rest of `ChooseWeaponModeAvoidingFriendlyFire@00520ac0`). |
-| Thrown items landing | A thrown knife, spear, rock, dart or chakram stays in the hand. In the original it leaves the hand as it's thrown, the hand takes another from the pack, and the item lands where it hits (`CombatFX::Vtable467@00597860`). The port doesn't do any of that yet. |
 | Radiation and poison | The points that food, drink and chems add or take away are counted and saved, but nothing else adds any and they do no harm yet (`Actor::ApplyPoisonDamage@0057c000`). |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
 | The other perks | A perk that changes a number did so when it was taken, and the sheet keeps the result. The rest act during play, and apart from the ten under Characters they do nothing yet. Examples are Bonus Rate of Fire, Slayer, Light Step and Steady Arm. |
