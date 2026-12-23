@@ -102,7 +102,7 @@ It was checked against the code. In the source, every approximation is labelled 
 
 ### Sound
 
-- Sound effects are positional, with the original's distance rolloff and voice limits.
+- Sound effects are positional. Each kind has the original's distances, volume and limits: one sound per source, three per channel. The fall-off, the pan and the final levels follow the Miles library's own arithmetic.
 - Also working: footsteps by floor material, ambient sound zones, music, speech, and MP3 on every platform.
 
 ### Builds
@@ -216,11 +216,9 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 These are reconstructions:
 
 - which sound file family an event plays;
-- the per-channel distance table;
-- the pan law;
+- the listener's height: the floor under the middle of the view, where the original uses the height of whatever the view was last put on;
 - the night window for ambient zones;
-- the choice of combat music;
-- where the Play Wav script action plays: at its unit, on the generic channel, or flat when the unit isn't on the map.
+- the choice of combat music.
 
 There are no fades, no pitch variation, no music overlays and no vehicle engine sounds.
 

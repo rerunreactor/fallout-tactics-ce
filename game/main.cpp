@@ -1821,6 +1821,8 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
                                  ? CampaignAssetPath(misPath)
                                  : misPath;
     PaintLoadingScreen(misPath, 0.1f);
+    // `World::ShutdownWorldState@00505790`.
+    g.audio.StopAll();
     std::unique_ptr<Scene> next(new Scene());
     next->SetAudio(g.audio.Enabled() ? &g.audio : nullptr);
     next->SetDifficultyMultiplier(g.difficulty);
