@@ -411,6 +411,7 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
     {
         std::string serr;
         if (m_script.Load(misPath, &serr)) {
+            if (m_haveSpawn) m_script.SetSquadPlayer(m_spawnPlayer);
             m_info += "; " + m_script.Info();
         } else {
             m_info += "; script: " + serr;

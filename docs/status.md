@@ -72,7 +72,7 @@ It was checked against the code. In the source, every approximation is labelled 
 ### Mission scripting
 
 - Triggers, conditions and actions work, with the original's evaluation model.
-- Also working: objectives, speech text, world text, experience and reputation, mission and campaign variables, timers, the debrief, and hostility from the map's team matrix.
+- Also working: objectives, speech text, world text, experience and reputation, mission and campaign variables, timers, the debrief, and hostility from the map's team matrix. The squad's player is always on team 1, as in the original, even on the maps that give that player no team.
 - The first campaign mission plays from its opening to its debrief.
 - The bunkers' scripts move the campaign on: they open the next missions, show the briefing, and add recruits and quartermaster stock.
 

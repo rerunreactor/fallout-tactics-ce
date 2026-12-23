@@ -532,6 +532,15 @@ std::pair<int32_t, int32_t> MissionScript::RelationCell(int32_t a, int32_t b) co
     return {pa.team, pb.team};
 }
 
+// `SpawnPlayersAtMissionStart @00637050` has `SpawnPlayerAtAvailableSpawnPoint
+// @004f4fb0` put the squad's player on team 1.  Thirteen shipped maps leave that
+// player on "No Team", which everyone is hostile to.
+void MissionScript::SetSquadPlayer(int32_t player) {
+    if (player < 0 || player >= static_cast<int32_t>(m_players.size())) return;
+    PlayerDef& p = m_players[static_cast<size_t>(player)];
+    if (p.side == 2) p.team = 1;
+}
+
 // GetFactionRelationValue @00505880.
 int32_t MissionScript::Relation(int32_t a, int32_t b) const {
     const int32_t n = static_cast<int32_t>(m_players.size());

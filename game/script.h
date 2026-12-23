@@ -316,6 +316,8 @@ public:
     const std::vector<Trigger>& Triggers() const { return m_triggers; }
     const std::vector<WorldZone>& Zones() const { return m_zones; }
     const std::vector<PlayerDef>& Players() const { return m_players; }
+    // The squad's player joins team 1, whatever team the map gives it.
+    void SetSquadPlayer(int32_t player);
     // The same list, read straight from a map without loading its script.
     static std::vector<PlayerDef> LoadPlayers(const std::string& misPath);
     const std::vector<TeamDef>& Teams() const { return m_teams; }
