@@ -529,8 +529,9 @@ void WriteCampaignSection(Writer& w, const CampaignState& s) {
 void WriteRoster(Writer& w, const CampaignState& s) {
     // Version 2 adds each pack item's Tag Name, version 3 the completed missions,
     // version 4 the chems at work in each member, version 5 the clock's last
-    // healing (`<campaign>` has it too, past what this port reads back).
-    w.Token("<f2ce_roster>", 5);
+    // healing (`<campaign>` has it too, past what this port reads back), version
+    // 6 each member's injuries.
+    w.Token("<f2ce_roster>", 6);
     w.I32(static_cast<int32_t>(s.roster.size()));
     for (const RosterMember& m : s.roster) {
         w.Str(m.entPath);
@@ -587,6 +588,7 @@ void WriteRoster(Writer& w, const CampaignState& s) {
         }
     }
     w.I64(s.healedMs);
+    for (const RosterMember& m : s.roster) w.I32(static_cast<int32_t>(m.injuries));
 }
 
 bool ReadRoster(Reader& r, CampaignState* s) {
@@ -677,6 +679,9 @@ bool ReadRoster(Reader& r, CampaignState* s) {
     if (v >= 5) {
         const uint32_t lo = r.U32(), hi = r.U32();
         s->healedMs = static_cast<int64_t>(lo | (static_cast<uint64_t>(hi) << 32));
+    }
+    if (v >= 6) {
+        for (RosterMember& m : s->roster) m.injuries = static_cast<uint32_t>(r.I32());
     }
     return !r.Failed();
 }

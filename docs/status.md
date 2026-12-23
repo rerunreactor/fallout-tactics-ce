@@ -65,11 +65,12 @@ It was checked against the code. In the source, every approximation is labelled 
 - Attributes, derived stats and skills are computed as the original computes them.
 - Unarmed attacks come from the race table.
 - The levels stored on map actors are applied, with their hit points and the deterministic part of the skill spending.
-- The perks on a character's sheet count. Sixteen that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket, Bluff Master, Flower Child, Psychotic, Rad Child and Talon of Fear.
+- The perks on a character's sheet count. Seventeen that act during play work: Bonus Move, Bonus Ranged Damage, Sharpshooter, Better Criticals, Silent Running, Healer, Swift Learner, Lifegiver, Brutish Hulk, Hit the Deck, Pickpocket, Bluff Master, Flower Child, Psychotic, Rad Child, Cancerous Growth and Talon of Fear.
 - All eight skills work: sneak, lockpick, steal, traps, first aid, doctor, science and repair.
 - Stealing opens the original's window over the mark. Each item taken, or slipped to them, is an attempt of its own, with the original's odds and action-point cost: the mark's perception and own Steal, the item's weight, whether the thief is behind them or hidden, and whether they are asleep or on the ground. Being caught closes the window and turns their side against the squad.
 - Looting works for containers, corpses and items on the ground, with the original's reach and weight rules and loot window.
 - An item dragged out of the inventory onto the world is dropped at the squad member's feet, and anyone can pick it up again.
+- Critical hits injure the torso, head, eyes, groin, an arm or a leg, with the original's costs: stats for the head and eyes, hit chances for the attacker and the target, no attacks with a broken arm, no kicks or running with a broken leg, and the Pilot skill. A doctor heals them one at a time, or all of them on a critical success. Hours heal the torso, head and groin, and the others with luck.
 - The squad heals as the hours pass, on the road too, by each member's healing rate. Bad radiation turns that rate negative, and then the hours can kill.
 - Food, drink and chems work: a double click on one in the inventory takes it. Healing rolls in the item's range, raised by the healing rate. A chem runs through its stages, each with its own changes to stats and hit points, with stats kept within the race's limits, and may end in withdrawal for someone who got addicted. Too much is an overdose, which can kill. Robots can't take any. What is at work in a squad member travels with them from map to map and is saved.
 - Radiation and poison harm. The maps' radiation zones, glowing people and the weapons that say so add points, as many as the damage they do. Poison takes a tenth of its points in hit points at a time, sooner the more there is. Radiation lowers stats and healing in five steps from 100 points up. Only a resistance of 100% helps, as in the original.
@@ -176,7 +177,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Rule | What we do | Why |
 |---|---|---|
 | Light in the to-hit sum | Fixed at 1. | `TraceLightVisibilityToEntity` isn't ported. |
-| Vehicle, attacker-injury and targeting-computer to-hit terms | Not applied. | Recovered from the original, but not implemented. |
+| Vehicle and targeting-computer to-hit terms | Not applied. | Recovered from the original, but not implemented. |
 | Line of fire and cover | Walks the navigation grid, using tile flags (ethereal, window, cover, climbable) whose meanings come from the data. | The original uses a swept-box search through the map. |
 | Vehicles in the turn queue | Only a vehicle with a driver is queued, and whether its turn is over is checked every tick. | The original queues every vehicle of a side and asks at each think, every 0.25 s; an empty vehicle's turn ends as soon as it starts, so neither shows. |
 | Bursts | Shots are allotted with the original's rule. Each target that takes a hit rolls one critical, as the original does, using our single-shot critical chance with the target's capped burst chance. | Whether the mode's damage multiplier applies to burst rolls is still open, and the original's critical chance (`CalculateAttackApproachScore@0061c170`) isn't ported. |
@@ -283,7 +284,8 @@ See [the save format](../kit/formats/saves.md#how-our-writer-differs).
 | Vehicle damage | A wreck's `...Overlay` sequence, drawn over the explosion, isn't drawn, and a targeted shot can't single out the driver. The repair of a vehicle that names a "Required Repair Object" isn't ported; no shipped vehicle names one. A door or other object a vehicle runs into takes no damage, and nor do the crash and run-over sounds play. |
 | Trading and gambling | No barter or gambling screens. The quartermaster's issue is automatic. |
 | Targeted shots | No called-shot interface, so every shot is uncalled. |
-| Injuries | No crippled limbs or blinding. Knock-over and knockout criticals knock the target down; drop-weapon and weapon-damage criticals do nothing. |
+| Critical effects | Someone knocked over or out is on their feet right after the fall, but counts as down, so easier to hit, until a doctor helps. Weapon-damage criticals do nothing. Nor do drop-weapon ones, but that is the original's behaviour too: `Actor::ActorDisarm@005504c0` refuses any weapon that can be removed. |
+| Injuries | The interface doesn't list them, and nobody complains about theirs aloud. First aid doesn't leave bandages. |
 | Radial attacks | The one weapon with a Radial spread, a robot's electrical discharge, hits only its target (`ApplyRadialWeaponAttack@006157b0`). |
 | Radiation and poison | Someone who glows doesn't give off light, the Geiger counter doesn't click, and the character screen doesn't show either condition. What a trip does to poison in the original isn't traced; here it waits. |
 | The rest of chems | An overdose that doesn't kill doesn't knock anyone out, fruit does nothing special for someone with the Way of the Fruit perk (`Consumable::ApplyFruitConsumableEffect@005c5840`), and the character screen doesn't list addictions. |
@@ -320,7 +322,7 @@ None are open right now. Start with the bigger items below.
 | **Squad formation geometry.** | `SpawnEntityGroupInFormation@004f5a10` and `ComputePlayerGroupCentroid@0049b770` aren't recovered yet. |
 | **Character creation and modification.** | `WCharacter@00458b40` in its create mode. The art ships with the game. `ui_screens.cpp` already draws the character sheet. |
 | **Front-end options and credits.** | `WOptionsGameMenu@004acfe0`, and the main menu's command handler. |
-| **Local avoidance, injuries.** | `ComputeObstacleAvoidingMoveVector@00536290`, and the critical-effect table in `RollCriticalEffectForBodyLocation@0061c550`. |
+| **Local avoidance.** | `ComputeObstacleAvoidingMoveVector@00536290`. |
 | **Light in the to-hit sum and in detection.** | `TraceLightVisibilityToEntity`, called from `ComputeWeaponAttackHitChance@00615e80`. |
 
 ### Not planned

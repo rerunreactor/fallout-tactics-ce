@@ -2949,7 +2949,7 @@ bool Scene::OrderMove(int32_t index, int32_t worldX, int32_t worldZ, bool run) {
     e.path = p.points;
     e.pathAt = 1;               // [0] is the cell the actor already stands in
     e.moving = true;
-    e.running = run;
+    e.running = run && CanRun(e);
     e.hasOrder = true;
     e.arrivedTick = -1;
     e.goal[0] = worldX;
@@ -3781,6 +3781,14 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
     }
     e.isCombatant = true;
     e.aiNextTick = 0;
+
+    // `Actor::ClassType::Serialize @00570cb0` saves each as "Injured <name>".
+    for (int32_t loc = kLocTorso; loc < kLocationCount; ++loc) {
+        const std::string name = std::string("Injured ") + BodyLocationName(loc);
+        bool hurt = false;
+        if (const Esh* src = pick(name.c_str())) src->GetBool(name, &hurt);
+        if (hurt) Injure(e, loc);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4096,6 +4104,15 @@ bool Scene::ComputeHitChance(int32_t attackerIdx, int32_t targetIdx, HitTerms* o
         out->reason = "Cannot use that item.";                       // log_itemNotAllowed
         return false;
     }
+    // A vehicle's gun isn't in anyone's hand.
+    if (const char* why = a.gunnerHolds < 0 ? LimbRefusal(a, a.handSelected) : nullptr) {
+        out->reason = why;
+        return false;
+    }
+    if (Hurt(a, kLocLeftArm) && Hurt(a, kLocRightArm)) {
+        out->reason = "You are too injured to do that.";             // CombatFailTooInjured
+        return false;
+    }
     const WeaponMode& mode = *a.weapon.Mode();
 
     const float dist = BoxGapDistance(a, t);
@@ -4171,8 +4188,16 @@ bool Scene::ComputeHitChance(int32_t attackerIdx, int32_t targetIdx, HitTerms* o
     out->coverPenalty = std::min(nCover * 5, 20);
     out->calledShot = CalledShotToHitPenalty(std::string());   // uncalled: 0
 
-    // A target that has fallen is far easier to hit.
+    // A target that has fallen is far easier to hit, and an injured one easier.
     if (t.knockedDown) out->targetDown = 40;
+    else if (LegHurt(t)) out->targetDown = 20;
+    if (IsWinded(t) || Hurt(t, kLocHead)) out->targetDown += 10;
+
+    // The attacker's own injuries.  The original asks about the left arm twice
+    // and never about the right, so a broken right arm costs nothing here.
+    if (Hurt(a, kLocLeftArm)) out->attackerHurt += 20;
+    if (Hurt(a, kLocEyes)) out->attackerHurt += 50;
+    if (IsWinded(a) || Hurt(a, kLocHead)) out->attackerHurt += 30;
 
     // A big target: the bounding box volume against 81.
     const float volume = static_cast<float>(t.bbox[0]) * static_cast<float>(t.bbox[1]) *
@@ -4201,7 +4226,8 @@ bool Scene::ComputeHitChance(int32_t attackerIdx, int32_t targetIdx, HitTerms* o
 
     int32_t chance = out->skill + out->accuracyBonus + out->rangeClass + out->closeBonus +
                      out->targetDown + out->bigTarget + out->difficulty - out->rangePenalty -
-                     out->armourClass - out->meleeDodge - out->coverPenalty - out->calledShot;
+                     out->armourClass - out->meleeDodge - out->coverPenalty - out->calledShot -
+                     out->attackerHurt;
     // The clamp is `> 0x5e ? 0x5f : (x < 0 ? 0 : x)` -- 95 at the top, 0 at the
     // bottom (`ComputeWeaponAttackHitChance@00615e80`).
     if (chance > k::kChanceCap - 1) chance = k::kChanceCap;
@@ -5011,6 +5037,20 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
         if (IEq(special, "poison") ||
             (attacker.attr.perks[kPerkTalonOfFear] > 0 && attacker.weapon.IsUnarmed())) {
             Poison(target, static_cast<float>(total), false);
+        }
+    }
+
+    // `Actor::ApplyCombatStatusEffectFlags @0061c860`, before the damage lands.
+    // An injury from a shot that wasn't aimed is at random, but never to the
+    // right leg, the eighth location.
+    if (critFlags != 0) {
+        const int32_t location = std::max<int32_t>(kLocTorso, m_rng.Rand15() & 7);
+        if ((critFlags & kCritInjure) != 0 && InjureLocation(targetIdx, location)) {
+            // `BuildCombatConditionPopupList @006247a0`: combat.txt's keys end
+            // in the location's name without its space.
+            std::string key = std::string("POPUP_injury") + BodyLocationName(location);
+            key.erase(std::remove(key.begin(), key.end(), ' '), key.end());
+            PushStatusFloat(targetIdx, key);
         }
     }
 
@@ -6400,8 +6440,8 @@ bool Scene::MoveToward(BaseAiState& s, float wx, float wz, bool run) {
 
 // `Actor::CanUseItem @00558f60` for a weapon.  Weapon Handling counts as 3
 // strength a rank here, and Bracing as 2 for someone standing with a big gun or
-// an energy weapon.  Its other refusals, a broken item and a crippled limb,
-// aren't in the port.
+// an energy weapon.  A crippled limb is `LimbRefusal`; its other refusal, a
+// broken item, isn't in the port.
 bool Scene::CanUse(const LiveEntity& e, const WeaponDef& w, bool prone) const {
     if (!RaceCanUse(e.raceType, w.itemType, prone)) return false;
     int32_t bonus = 3 * e.attr.perks[kPerkWeaponHandling];
@@ -6413,12 +6453,20 @@ bool Scene::CanUse(const LiveEntity& e, const WeaponDef& w, bool prone) const {
     return MeetsNeeds(e.attr, w.needs, bonus);
 }
 
+// `CanUseItem`'s tests of the limbs.  Each arm holds its own hand's weapon, the
+// left one also punches, and a kick takes both legs.
+const char* Scene::LimbRefusal(const LiveEntity& e, int32_t hand) {
+    if (hand != 0 && e.HandUnarmed(hand)) return LegHurt(e) ? "Leg broken." : nullptr;
+    if (!Hurt(e, hand == 0 ? kLocLeftArm : kLocRightArm)) return nullptr;
+    return hand == 0 ? "Left arm broken." : "Right arm broken.";
+}
+
 // Whether a hand can attack: it has the rounds its mode uses, or the pack does.
 // Lying down doesn't count against it, as an enemy gets up for a weapon that
 // needs it (`DemeanourAttack`).
 bool Scene::HandUsable(const LiveEntity& e, int32_t hand) const {
     const WeaponDef& w = e.Hand(hand);
-    if (!w.valid || !CanUse(e, w, false)) return false;
+    if (!w.valid || !CanUse(e, w, false) || LimbRefusal(e, hand) != nullptr) return false;
     const WeaponMode* mode = w.Mode();
     return w.magazine <= 0 || mode == nullptr || e.HandAmmo(hand) >= mode->ammoUsage ||
            FindAmmo(e, hand) >= 0;
@@ -6462,6 +6510,7 @@ void Scene::AiFindWeapon(BaseAiState& s) {
     if (e.gunnerHolds >= 0) return;
     const WeaponDef held = e.weapon;
     const int32_t heldRounds = e.ammo;
+    const bool bare = e.HandUnarmed(e.handSelected);
     int32_t best = 0, inPack = -1, onGround = -1;
     WeaponDef found;
     auto rate = [&](const LiveEntity::InvItem& item, int32_t packIndex, int32_t entity) {
@@ -6469,6 +6518,7 @@ void Scene::AiFindWeapon(BaseAiState& s) {
         // Judged as if it were in the hand, not yet loaded.
         e.weapon = HeldWeapon(item);
         e.ammo = 0;
+        e.HandUnarmed(e.handSelected) = false;
         if (!HandUsable(e, e.handSelected)) return;
         HitTerms terms;
         const int32_t chance =
@@ -6494,6 +6544,7 @@ void Scene::AiFindWeapon(BaseAiState& s) {
     }
     e.weapon = held;
     e.ammo = heldRounds;
+    e.HandUnarmed(e.handSelected) = bare;
     if (inPack < 0 && onGround < 0) return;
     const WeaponMode* now = e.weapon.Mode();
     if (found.Mode() == nullptr) return;
@@ -7717,8 +7768,11 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
     // `log_healDoesntNeed`.  `Actor::ApplySkillToTargetEntity @00579550` tests
     // this FIRST, before the helper item and before any roll: a target at full
     // hit points does not need healing and nothing is spent on it.
+    // A doctor also sees to injuries.
+    const bool injured =
+        std::find(std::begin(t.injured), std::end(t.injured), true) != std::end(t.injured);
     if ((IEq(skill, "firstAid") || IEq(skill, "doctor")) && t.hp >= t.maxHp &&
-        !(IEq(skill, "doctor") && t.knockedDown)) {
+        !(IEq(skill, "doctor") && (t.knockedDown || injured))) {
         say(t.ShownName() + " does not need healing.");
         return true;
     }
@@ -7812,22 +7866,25 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
     if (IEq(skill, "firstAid") || IEq(skill, "doctor")) {
         const bool doctor = IEq(skill, "doctor");
         const int32_t missing = t.maxHp - t.hp;
-        if (missing < 1 && !(doctor && t.knockedDown)) {
-            say(t.ShownName() + " does not need healing.");   // log_healDoesntNeed
-            return true;
-        }
         const SkillRoll r = RollSkill(&m_rng, chance);
         if (!r.success) {
-            if (r.critical) {
-                // `log_healCriticalFail` = "<location_string> was injured."
-                const int32_t hurt = 1 + m_rng.Rand15() % 3;
-                t.hp = std::max(1, t.hp - hurt);
-                say(t.ShownName() + " was injured.");
+            // A critical failure at first aid injures someone, and a doctor's
+            // costs 1 to 9 hit points, which can kill.
+            const int32_t where =
+                r.critical && !doctor ? m_rng.RangeI(1.0f, 8.0f) : static_cast<int32_t>(kLocNone);
+            const int32_t damage = r.critical && doctor ? m_rng.Rand15() % 9 + 1 : 0;
+            if (damage > 0) {
+                say(t.ShownName() + " was damaged for " + std::to_string(damage) +
+                    " hitpoints.");                                 // log_tookDamage
+            } else if (where != kLocNone && InjureLocation(target, where)) {
+                say(std::string(BodyLocationName(where)) + " was injured.");
             } else {
                 say(a.ShownName() + " failed to heal " + t.ShownName() + ".");
             }
             if (helper >= 0) ConsumeHelper(a, helper);
             Logf("%s", msg.c_str());
+            t.hp -= damage;
+            if (t.hp <= 0) KillEntity(t, "normal", damage, 1);
             return false;
         }
         // MILESTONE 21.  The amount healed IS in the dump, in both arms, and it
@@ -7853,7 +7910,14 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
         hi += a.attr.perks[kPerkHealer] * 4;
         if (!doctor && r.critical) { lo *= 2; hi *= 2; }
         if (hi < lo) hi = lo;
-        if (doctor && r.critical && !t.knockedDown) {
+        // A doctor heals the first injury in the locations' order, or on a
+        // critical success all of them.  The line about the hit points stands.
+        if (doctor) {
+            for (int32_t loc = kLocTorso; loc < kLocationCount; ++loc) {
+                if (HealLocation(target, loc) && !r.critical) break;
+            }
+        }
+        if (doctor && r.critical && !t.knockedDown && !injured) {
             // The full-heal branch, l.4903.
             t.hp = t.maxHp;
             say(t.ShownName() + " was fully healed.");              // log_healFull
@@ -8309,6 +8373,64 @@ void Scene::EventFloat(const LiveEntity& e, const char* key) {
     PushStatusFloat(static_cast<int32_t>(&e - m_entities.data()), key, 1500);
 }
 
+// What an injury takes off the sheet: `Actor::ApplyMajorInjuryStatPenaltyA
+// @0056f9b0` for the head and `ApplyInjuryStatPenaltyA @0056f910` for the eyes.
+// They are temporary bonuses, so the race's limits hold them.
+void Scene::InjuryPenalty(LiveEntity& e, int32_t location, int sign) {
+    if (location != kLocHead && location != kLocEyes) return;
+    Attributes d;
+    for (int i = 0; i < kStatCount; ++i) *d.Stat(i) = 0;
+    if (location == kLocHead) {
+        d.perception = -2;
+        d.intelligence = -4;
+        d.agility = -2;
+        d.skills[kSkillPilot] = -50;
+    } else {
+        d.perception = -5;
+        d.skills[kSkillPilot] = -80;
+    }
+    ChangeStats(e, d, 1.0f, sign, true, false);
+}
+
+bool Scene::Injure(LiveEntity& e, int32_t location) {
+    if (!e.isCombatant || location < kLocTorso || location >= kLocationCount ||
+        e.injured[location]) {
+        return false;
+    }
+    if (e.raceType.rfind("GunTurret", 0) == 0 ||
+        e.spritePath.find("CyborgGeneral") != std::string::npos) {
+        return false;
+    }
+    // `IsLivingRaceType @00630220`: turrets, vehicles and these aren't.
+    if ((location == kLocTorso || location == kLocGroin) && e.raceType == "RobotHumanoid") {
+        return false;
+    }
+    e.injured[location] = true;
+    InjuryPenalty(e, location, 1);
+    return true;
+}
+
+bool Scene::InjureLocation(int32_t index, int32_t location) {
+    if (index < 0 || static_cast<size_t>(index) >= m_entities.size()) return false;
+    LiveEntity& e = m_entities[static_cast<size_t>(index)];
+    if (!Injure(e, location)) return false;
+    Logf("%s is injured: %s", e.label.c_str(), BodyLocationName(location));
+    return true;
+}
+
+bool Scene::HealLocation(int32_t index, int32_t location) {
+    if (index < 0 || static_cast<size_t>(index) >= m_entities.size() || location < kLocTorso ||
+        location >= kLocationCount) {
+        return false;
+    }
+    LiveEntity& e = m_entities[static_cast<size_t>(index)];
+    if (!e.injured[location]) return false;
+    e.injured[location] = false;
+    InjuryPenalty(e, location, -1);
+    Logf("%s is healed: %s", e.label.c_str(), BodyLocationName(location));
+    return true;
+}
+
 // `Actor::RadiateEntity @0057b4c0`.  The original divides the resistance by 100
 // as a whole number, so less than 100% of it doesn't help.
 void Scene::Radiate(LiveEntity& e, float amount) {
@@ -8409,6 +8531,25 @@ void Scene::Poison(LiveEntity& e, float amount, bool silent) {
     }
 }
 
+// The rest of `Actor::MaybeHealOverTime @0057c770`.  Half an hour sees to the
+// torso, the head and the groin.  The eyes and the limbs take luck or a very
+// long rest, one at a time, or Cancerous Growth, one for each hour.
+void Scene::HealInjuries(LiveEntity& e, float hours) {
+    const int32_t index = static_cast<int32_t>(&e - m_entities.data());
+    if (hours > 0.5f) {
+        for (const int32_t loc : {kLocTorso, kLocHead, kLocGroin}) HealLocation(index, loc);
+    }
+    float left = hours;
+    if (e.attr.perks[kPerkCancerousGrowth] == 0) {
+        const float luck = static_cast<float>(e.attr.luck) * 0.01f;
+        const bool rested = static_cast<float>(e.attr.healRate) * hours > 1000.0f;
+        left = rested || luck > m_rng.Range(0.0f, 1.0f) ? 1.0f : 0.0f;
+    }
+    for (int32_t loc = kLocTorso; loc < kLocationCount && left > 0.0f; ++loc) {
+        if (HealLocation(index, loc)) left -= 1.0f;
+    }
+}
+
 // `World::PassTime @004fc840`, and `Actor::MaybeHealOverTime @0057c770` for
 // everyone without a BaseAI, which is the squad: once an hour or more has gone
 // by, each of its hours heals by the healing rate and a half.  Bad radiation
@@ -8425,7 +8566,10 @@ void Scene::PassHours() {
         const float hp = (static_cast<float>(e.attr.healRate) + 0.5f) * hours +
                          static_cast<float>(e.hp);
         e.hp = std::min(e.maxHp, static_cast<int32_t>(std::max(0.0f, hp)));
-        if (e.hp > 0) continue;
+        if (e.hp > 0) {
+            HealInjuries(e, hours);
+            continue;
+        }
         EventLog(e, e.radLevel > 0
                         ? "The wastelands radiation claims another victim. %s has died."
                         : "%s has died.");
@@ -8816,11 +8960,14 @@ std::vector<int32_t> Scene::VehicleOccupants(int32_t vehicle) const {
 }
 
 int32_t Scene::PilotSkill(const LiveEntity& a) const {
-    // The five injury tests (`IsRightLegInjured` .. `IsWinded`, vtable
-    // 0x42c-0x440) are all false here, so the penalty is 0.  `IsUnconscious`
-    // is the knockdown here, which is the port's only unconscious state.
+    // `IsUnconscious` is the knockdown here, which is the port's only
+    // unconscious state.
     if (a.dead || a.knockedDown) return 0;
-    return a.attr.skills[kSkillPilot];
+    int32_t n = IsWinded(a) ? 1 : 0;
+    for (const int32_t loc : {kLocLeftArm, kLocRightArm, kLocLeftLeg, kLocRightLeg}) {
+        if (Hurt(a, loc)) ++n;
+    }
+    return a.attr.skills[kSkillPilot] - 10 * n * n;
 }
 
 bool Scene::VehicleMount(int32_t actor, int32_t vehicle, std::string* whyNot) {
@@ -11491,6 +11638,10 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
             cur.SetInt("hitPoints", e.dead ? 0 : e.hp);
             cur.SetFloat("actionPoints", e.ap);
             esh.SetNested("Current Attributes", cur);
+        }
+        for (int32_t loc = kLocTorso; loc < kLocationCount; ++loc) {
+            const std::string name = std::string("Injured ") + BodyLocationName(loc);
+            if (e.injured[loc] || esh.Find(name) != nullptr) esh.PutBool(name, e.injured[loc]);
         }
 
         // What the actor is holding.  Only the three worn slots are written:

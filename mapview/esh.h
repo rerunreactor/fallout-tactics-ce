@@ -123,6 +123,7 @@ struct Esh {
     // no `frame`, `EntPath` or `Player Index` -- those are instance properties
     // the map editor writes and a spawned entity has to grow.
     void PutInt(const std::string& name, int32_t v);
+    void PutBool(const std::string& name, bool v);
     void PutFrame(const std::string& name, const float v[12]);
     void PutString(const std::string& name, const std::string& v, uint32_t type = 4);
 

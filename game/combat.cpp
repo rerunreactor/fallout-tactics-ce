@@ -199,30 +199,30 @@ const AmmoRow kAmmoVariants[] = {
     {"Depleted Uranuim", 1.00f, 0.50f},   // the game's own spelling
 };
 
-// The body-location table at 0x008a8da4, records of {int toHitPenalty,
-// int critBonus, const char* name} of 12 bytes.  `FUN_0062f890` returns the
-// first field and the call sites pass the string an uncalled shot leaves empty,
-// which `GetBodyPartIndexByName @ 0062f760` maps to index 0.
+// The body-location table at 0x008a8da0, records of {const char* name,
+// int toHitPenalty, int critBonus} of 12 bytes, in `BodyLocation`'s order.
+// `FUN_0062f890` returns the second field, and an uncalled shot passes the empty
+// string, which is the first row's name.
 struct BodyPartRow { const char* name; int32_t toHit; int32_t crit; };
 const BodyPartRow kBodyParts[] = {
-    {"Torso", 0, 0},      {"Head", 0, 3},       {"Eyes", 20, 10},
-    {"Right Arm", 30, 30},{"Left Arm", 15, 7},  {"Groin", 15, 7},
-    {"Left Leg", 15, 8},  {"Right Leg", 10, 5}, {"None", 10, 5},
+    {"", 0, 0},           {"Torso", 0, 3},      {"Head", 20, 10},
+    {"Eyes", 30, 30},     {"Right Arm", 15, 7}, {"Left Arm", 15, 7},
+    {"Groin", 15, 8},     {"Left Leg", 10, 5},  {"Right Leg", 10, 5},
 };
 
 // `RollCriticalEffectForBodyLocation @ 0061c550`: the cumulative weight table
 // `byte[9][9]` at 0x008a6c54.  Row = body location, column = effect, and the
 // walk stops at the first column whose running total exceeds the roll.
 const uint8_t kCritEffect[9][9] = {
-    {30, 20, 25, 13,  0,  0,  9,  0,  0},   // Torso
-    {25, 25, 30, 13,  0,  0,  5,  0,  0},   // Head
-    {25, 25, 13, 15,  0,  0, 18,  0,  1},   // Eyes
-    {20, 30,  5, 28,  0,  0, 15,  0,  1},   // Right Arm
-    {30, 20,  5, 28, 12,  0,  0,  5,  0},   // Left Arm
-    {30, 20,  5, 28,  0, 12,  0,  5,  0},   // Groin
-    {20, 35, 15, 15,  0,  0,  5,  0,  1},   // Left Leg
+    {30, 20, 25, 13,  0,  0,  9,  0,  0},   // not aimed
+    {25, 25, 30, 13,  0,  0,  5,  0,  0},   // Torso
+    {25, 25, 13, 15,  0,  0, 18,  0,  1},   // Head
+    {20, 30,  5, 28,  0,  0, 15,  0,  1},   // Eyes
+    {30, 20,  5, 28, 12,  0,  0,  5,  0},   // Right Arm
+    {30, 20,  5, 28,  0, 12,  0,  5,  0},   // Left Arm
+    {20, 35, 15, 15,  0,  0,  5,  0,  1},   // Groin
+    {20, 15, 40, 22,  0,  0,  0,  0,  0},   // Left Leg
     {20, 15, 40, 22,  0,  0,  0,  0,  0},   // Right Leg
-    {20, 15, 40, 22,  0,  0,  0,  0,  0},   // None
 };
 
 const char* const kSkillNames[kSkillCount] = {
@@ -301,21 +301,22 @@ AmmoVariant AmmoVariantByName(const std::string& name) {
     return AmmoVariant();
 }
 
-namespace {
-int BodyPartIndex(const std::string& name) {
-    if (name.empty()) return 0;   // GetBodyPartIndexByName's miss returns 0
-    for (size_t i = 0; i < sizeof(kBodyParts) / sizeof(kBodyParts[0]); ++i) {
-        if (IEquals(name, kBodyParts[i].name)) return static_cast<int>(i);
-    }
-    return 0;
+const char* BodyLocationName(int32_t location) {
+    return location > kLocNone && location < kLocationCount ? kBodyParts[location].name : "";
 }
-}  // namespace
+
+int32_t BodyLocationFromName(const std::string& name) {
+    for (int32_t i = kLocTorso; i < kLocationCount; ++i) {
+        if (IEquals(name, kBodyParts[i].name)) return i;
+    }
+    return kLocNone;
+}
 
 int32_t CalledShotToHitPenalty(const std::string& bodyPart) {
-    return kBodyParts[BodyPartIndex(bodyPart)].toHit;
+    return kBodyParts[BodyLocationFromName(bodyPart)].toHit;
 }
 int32_t CalledShotCritBonus(const std::string& bodyPart) {
-    return kBodyParts[BodyPartIndex(bodyPart)].crit;
+    return kBodyParts[BodyLocationFromName(bodyPart)].crit;
 }
 
 int32_t RollCriticalEffect(Rng* rng, int32_t bodyLocation, int32_t roll) {
@@ -333,7 +334,7 @@ int32_t RollCriticalEffect(Rng* rng, int32_t bodyLocation, int32_t roll) {
                 case 0: flags |= kCritBypassArmour; break;
                 case 1: flags |= kCritDoubleDamage; break;
                 case 2: flags |= kCritKnockOver; break;
-                case 3: flags |= 0x08; break;
+                case 3: flags |= kCritInjure; break;
                 case 4: flags |= 0x10; break;
                 case 5: flags |= kCritDropWeapon; break;
                 case 6: flags |= kCritKnockout; break;
