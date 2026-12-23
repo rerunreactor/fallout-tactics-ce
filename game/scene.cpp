@@ -123,6 +123,7 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
         m_world.entityClassCount = saved.entityClassCount;
         m_world.entityRecordCount = saved.entityRecordCount;
         m_world.saveGameTimeMs = saved.saveGameTimeMs;
+        m_world.saveHealedMs = saved.saveHealedMs;
     }
     m_tileIndex = std::make_unique<PathIndex>(opt.tileDir, "tiles/", ".til");
     m_spriteIndex = std::make_unique<PathIndex>(opt.spriteDir, "sprites/", ".spr");
@@ -212,6 +213,7 @@ bool Scene::Load(const std::string& misPath, const SceneOptions& opt, std::strin
     m_scene.enabled = opt.lights;
     // The clock goes on from the campaign's, or from the save's.
     m_gameTimeMs = m_world.saveGameTimeMs > 0 ? m_world.saveGameTimeMs : opt.clockMs;
+    m_healedMs = m_world.saveGameTimeMs > 0 ? m_world.saveHealedMs : opt.healedMs;
     if (opt.haveTime) {
         // PORT ADDITION: `--time` moves it on to the next time it's that late.
         constexpr int32_t kDaySeconds = 24 * 3600;
@@ -1883,6 +1885,7 @@ void Scene::Update(int64_t deltaMs) {
             if (e.poisonPoints > 0) ThinkPoison(e);
         }
         ThinkRadiation();
+        PassHours();
         // MILESTONE 7.  `Actor::DoEngineThink @0056c090` runs ProcessAnimation
         // and then Actor::Move, in that order, so the distance a tick covers is
         // the frame the tick has just switched to.
@@ -8406,6 +8409,30 @@ void Scene::Poison(LiveEntity& e, float amount, bool silent) {
     }
 }
 
+// `World::PassTime @004fc840`, and `Actor::MaybeHealOverTime @0057c770` for
+// everyone without a BaseAI, which is the squad: once an hour or more has gone
+// by, each of its hours heals by the healing rate and a half.  Bad radiation
+// takes the rate below zero, and then the hours can kill.
+void Scene::PassHours() {
+    constexpr int64_t kHourMs = 3600000;
+    if (m_gameTimeMs < m_healedMs) m_healedMs = m_gameTimeMs - kHourMs;
+    if (m_gameTimeMs - m_healedMs < kHourMs) return;
+    const float hours = static_cast<float>(m_gameTimeMs - m_healedMs) / static_cast<float>(kHourMs);
+    m_healedMs = m_gameTimeMs;
+    for (LiveEntity& e : m_entities) {
+        if (!e.isActor || e.dead || e.hp <= 0 || e.ai >= 0) continue;
+        const int32_t before = e.hp;
+        const float hp = (static_cast<float>(e.attr.healRate) + 0.5f) * hours +
+                         static_cast<float>(e.hp);
+        e.hp = std::min(e.maxHp, static_cast<int32_t>(std::max(0.0f, hp)));
+        if (e.hp > 0) continue;
+        EventLog(e, e.radLevel > 0
+                        ? "The wastelands radiation claims another victim. %s has died."
+                        : "%s has died.");
+        KillEntity(e, "normal", before, 1);
+    }
+}
+
 // `Actor::ApplyPoisonDamage @0057c000`: a tenth of the points, at least one,
 // leaves the body as damage.  Armour doesn't matter.
 void Scene::ThinkPoison(LiveEntity& e) {
@@ -11579,7 +11606,7 @@ bool Scene::WriteWorldSave(const std::string& mapPath, std::vector<uint8_t>* out
     std::vector<std::vector<std::string>> groups;
     const std::vector<uint8_t> prefix = World::BuildSavePrefix(
         mapPath.empty() ? m_misPath : mapPath, seconds, static_cast<int32_t>(m_ticks),
-        seconds, m_gameTimeMs, FirstDays(), strings, groups);
+        seconds, m_gameTimeMs, m_healedMs, FirstDays(), strings, groups);
 
     return copy.BuildSaveWorld(out, prefix, errorOut);
 }

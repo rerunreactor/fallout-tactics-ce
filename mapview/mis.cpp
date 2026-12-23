@@ -164,7 +164,13 @@ bool World::LoadFromMemory(const std::vector<uint8_t>& raw, const std::string& n
             sgd.FormatToken(&sgdTag, &sgdVersion);
             for (int i = 0; i < 6; ++i) sgd.U32();
             const uint64_t lo = sgd.U32(), hi = sgd.U32();
-            if (!sgd.Failed()) saveGameTimeMs = static_cast<int64_t>(lo | (hi << 32));
+            // +0x427, +0x42b, +0x43c, +0x441 and +0x445 stand between the two.
+            sgd.Take(4 + 1 + 2 + 4 + 4);
+            const uint64_t lo2 = sgd.U32(), hi2 = sgd.U32();
+            if (!sgd.Failed()) {
+                saveGameTimeMs = static_cast<int64_t>(lo | (hi << 32));
+                saveHealedMs = static_cast<int64_t>(lo2 | (hi2 << 32));
+            }
         }
     }
 
@@ -470,7 +476,8 @@ bool Deflate(const std::vector<uint8_t>& in, std::vector<uint8_t>* out, std::str
 // of them is confirmed against the shipped save byte for byte (NOTES).
 std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, float gameTimeSec,
                                             int32_t tick, float realTimeSec,
-                                            int64_t gameTimeMs, bool firstDays,
+                                            int64_t gameTimeMs, int64_t healedMs,
+                                            bool firstDays,
                                             const std::vector<std::string>& stringTable,
                                             const std::vector<std::vector<std::string>>& groups) {
     std::vector<uint8_t> o;
@@ -491,11 +498,10 @@ std::vector<uint8_t> World::BuildSavePrefix(const std::string& mapPath, float ga
     PutU16(&o, 0);                  // +0x43c
     PutF32(&o, 0.0f);               // +0x441
     PutF32(&o, 0.0f);               // +0x445
-    // +0x44d: when the hours were last counted against everyone's health
-    // (`World::PassTime@004fc840`).  Not ported, so it is written as now, or
-    // the original would count every hour since the campaign began.
-    PutU32(&o, static_cast<uint32_t>(clock));
-    PutU32(&o, static_cast<uint32_t>(clock >> 32));  // +0x451
+    // +0x44d: when the hours last counted for health, one 8-byte write.
+    const uint64_t healed = static_cast<uint64_t>(healedMs);
+    PutU32(&o, static_cast<uint32_t>(healed));
+    PutU32(&o, static_cast<uint32_t>(healed >> 32));  // +0x451
     PutU32(&o, 0);                  // the generic-pair table, always empty here
     // +0x4c, +0x50, +0x54: one 12-byte write.  MILESTONE 25: the second of
     // these three was SILENTLY COMMENTED OUT for two milestones -- the line

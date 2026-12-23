@@ -730,6 +730,7 @@ bool CampaignState::New(const std::string& assetsDir, std::string* errorOut) {
     viewY = file.viewY;
     currentMission.clear();
     timeMs = 0;
+    healedMs = 0;
     vars.clear();
     for (size_t i = 0; i < file.varNames.size() && i < file.varValues.size(); ++i) {
         vars[file.varNames[i]] = file.varValues[i];
