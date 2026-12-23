@@ -211,6 +211,7 @@ struct LiveEntity {
     Attributes attr;
     WeaponDef weapon;          // in the selected hand (see `handSelected`)
     ArmourDef armour;          // the Armour slot
+    bool armourApplied = false;    // its effect is in `attr` (the original's `beenapplied`)
     int32_t hp = 0, maxHp = 0;
     // `Actor+0x289` is a float and `Actor::AdjustAP @0056fcf0` clamps it with a
     // 0.05 deadband, so AP is a float here too.
@@ -799,6 +800,8 @@ public:
     // hands: load each weapon from the pack, or put its rounds back there.
     void LoadHands(int32_t entity);
     void UnloadHands(int32_t entity);
+    // Whether an armour is one the actor can wear.
+    bool CanWear(int32_t entity, const LiveEntity::InvItem& item) const;
 
     // --- MILESTONE 17: containers, corpses and ground items ---------------
     //
@@ -1413,6 +1416,7 @@ private:
     // returns: > 0 means "I acted", 0 means "fall through".
     float DemeanourAttack(BaseAiState& s);
     // ChooseWeaponModeAvoidingFriendlyFire @00520ac0, the mode half of it.
+    bool CanUse(const LiveEntity& e, const WeaponDef& w, bool prone) const;
     bool HandUsable(const LiveEntity& e, int32_t hand) const;
     void AiChooseHand(int32_t entity);
     void AiChooseWeaponMode(BaseAiState& s);
