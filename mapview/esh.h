@@ -118,14 +118,17 @@ struct Esh {
     bool SetFrame(const std::string& name, const float v[12]);   // type 13
     bool SetNested(const std::string& name, const Esh& inner);   // type 11
 
-    // The same, but appending the record when it is absent, which is what a
+    // The same, but adding the record when it is absent, which is what a
     // squad member built out of a `.ent` prototype needs: the prototype carries
     // no `frame`, `EntPath` or `Player Index` -- those are instance properties
     // the map editor writes and a spawned entity has to grow.
     void PutInt(const std::string& name, int32_t v);
     void PutBool(const std::string& name, bool v);
+    void PutFloat(const std::string& name, float v);
     void PutFrame(const std::string& name, const float v[12]);
     void PutString(const std::string& name, const std::string& v, uint32_t type = 4);
+    void Remove(const std::string& name);
+    EshProp* Add(const std::string& name, uint32_t type, size_t size);
 
     // Reads the "<esh>" token and the record run.
     bool Read(Reader& stream, std::string* errorOut);

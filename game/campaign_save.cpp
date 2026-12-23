@@ -58,62 +58,13 @@ namespace game {
 namespace {
 
 using ft::Reader;
+using ft::Writer;
 
 // MILESTONE 22.  Every string in a `.sav` is read through `Reader::TaggedString`,
 // not `LengthPrefixedString`: bit 31 of the length prefix means the characters
 // are 16 bit, and the shipped game writes EVERY string in a save that way.  Read
 // with the plain rule the length is negative and a real save is refused at its
-// first field.  The writer here keeps the narrow form, which the original's own
-// reader accepts -- the flag is on the wire, not in the schema.
-
-struct Writer {
-    std::vector<uint8_t> b;
-    void Bytes(const void* p, size_t n) {
-        const uint8_t* q = static_cast<const uint8_t*>(p);
-        b.insert(b.end(), q, q + n);
-    }
-    void U8(uint8_t v) { b.push_back(v); }
-    void U32(uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void I32(int32_t v) { U32(static_cast<uint32_t>(v)); }
-    void I64(int64_t v) {
-        U32(static_cast<uint32_t>(v & 0xFFFFFFFFu));
-        U32(static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFu));
-    }
-    void F32(float f) {
-        uint32_t u;
-        std::memcpy(&u, &f, 4);
-        U32(u);
-    }
-    // MILESTONE 24: the WIDE form.  Every string the shipped game writes into a
-    // `.sav` -- the `<saveh>` fields, the container's entry paths, the
-    // `<campaign>` fields, every entity property name -- carries bit 31 in its
-    // length prefix and is 16 bit on the wire.  This wrote the narrow form,
-    // which the original's tagged codec does accept, but the player's Load Game
-    // list still showed our row wrong and there is no reason to differ from the
-    // file the game itself produces.
-    void Str(const std::string& s) {
-        I32(static_cast<int32_t>(s.size()) | static_cast<int32_t>(0x80000000u));
-        for (char c : s) {
-            b.push_back(static_cast<uint8_t>(c));
-            b.push_back(0);
-        }
-    }
-    void NarrowStr(const std::string& s) {
-        I32(static_cast<int32_t>(s.size()));
-        Bytes(s.data(), s.size());
-    }
-    void Token(const char* tag, int version) {
-        Bytes(tag, std::strlen(tag) + 1);
-        const std::string v = std::to_string(version);
-        Bytes(v.data(), v.size() + 1);
-    }
-    void StrVec(const std::vector<std::string>& v) {
-        I32(static_cast<int32_t>(v.size()));
-        for (const std::string& s : v) Str(s);
-    }
-};
+// first field.  `Writer::Str` writes the wide form too.
 
 // A `<zar>` 4 with its own palette.  `ImageZAR::ReadFromStream @006f7d50` is
 // the reader (common/zar.cpp); this is its inverse, emitting one opaque run
@@ -530,8 +481,9 @@ void WriteRoster(Writer& w, const CampaignState& s) {
     // Version 2 adds each pack item's Tag Name, version 3 the completed missions,
     // version 4 the chems at work in each member, version 5 the clock's last
     // healing (`<campaign>` has it too, past what this port reads back), version
-    // 6 each member's injuries.
-    w.Token("<f2ce_roster>", 6);
+    // 6 each member's injuries, version 7 what a running mission's script knows
+    // and `<world>` doesn't hold.
+    w.Token("<f2ce_roster>", 7);
     w.I32(static_cast<int32_t>(s.roster.size()));
     for (const RosterMember& m : s.roster) {
         w.Str(m.entPath);
@@ -589,6 +541,18 @@ void WriteRoster(Writer& w, const CampaignState& s) {
     }
     w.I64(s.healedMs);
     for (const RosterMember& m : s.roster) w.I32(static_cast<int32_t>(m.injuries));
+    const MissionExtra& x = s.mission;
+    w.I32(x.experience);
+    w.I32(x.reputation);
+    w.U8(x.complete ? 1 : 0);
+    w.Str(x.completeKey);
+    w.Str(x.deathText);
+    w.I32(static_cast<int32_t>(x.debrief.size()));
+    for (const auto& line : x.debrief) {
+        w.I32(line.first);
+        w.Str(line.second);
+    }
+    w.I64(x.relationStepMs);
 }
 
 bool ReadRoster(Reader& r, CampaignState* s) {
@@ -674,14 +638,30 @@ bool ReadRoster(Reader& r, CampaignState* s) {
             }
         }
     }
+    auto i64 = [&]() {
+        const uint32_t lo = r.U32(), hi = r.U32();
+        return static_cast<int64_t>(lo | (static_cast<uint64_t>(hi) << 32));
+    };
     // An older save starts counting from where its clock stands.
     s->healedMs = s->timeMs;
-    if (v >= 5) {
-        const uint32_t lo = r.U32(), hi = r.U32();
-        s->healedMs = static_cast<int64_t>(lo | (static_cast<uint64_t>(hi) << 32));
-    }
+    if (v >= 5) s->healedMs = i64();
     if (v >= 6) {
         for (RosterMember& m : s->roster) m.injuries = static_cast<uint32_t>(r.I32());
+    }
+    s->mission = MissionExtra();
+    if (v >= 7) {
+        MissionExtra& x = s->mission;
+        x.experience = r.I32();
+        x.reputation = r.I32();
+        x.complete = r.U8() != 0;
+        x.completeKey = r.TaggedString();
+        x.deathText = r.TaggedString();
+        const int32_t nl = r.I32();
+        for (int32_t i = 0; i < nl && !r.Failed(); ++i) {
+            const int32_t position = r.I32();
+            x.debrief.emplace_back(position, r.TaggedString());
+        }
+        x.relationStepMs = i64();
     }
     return !r.Failed();
 }

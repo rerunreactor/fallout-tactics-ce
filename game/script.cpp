@@ -1,7 +1,5 @@
 #include "script.h"
 
-#include <zlib.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -9,7 +7,6 @@
 #include <cstdio>
 #include <cstring>
 
-#include "file.h"
 #include "scene.h"
 #include "stream.h"
 
@@ -32,69 +29,8 @@ float ReadF32(Reader& r) {
     return f;
 }
 
-// World::Load's prologue plus the raw zlib stream (mapview/mis.cpp's Inflate).
-bool LoadWorldBlob(const std::string& path, std::vector<uint8_t>* blob, std::string* errorOut) {
-    std::vector<uint8_t> raw;
-    if (!ft::ReadWholeFile(path, &raw, errorOut)) {
-        return false;
-    }
-    Reader outer(raw);
-    std::string tag;
-    int32_t v = 0;
-    outer.FormatToken(&tag, &v);
-    if (tag != "<world>") {
-        *errorOut = "not a world file";
-        return false;
-    }
-    const int32_t hint = outer.I32();
-    outer.I32();
-    if (outer.Failed()) {
-        *errorOut = "truncated <world> header";
-        return false;
-    }
-    blob->assign(hint > 0 ? static_cast<size_t>(hint) : (1u << 20), 0);
-    z_stream zs;
-    std::memset(&zs, 0, sizeof(zs));
-    if (inflateInit(&zs) != Z_OK) {
-        *errorOut = "inflateInit failed";
-        return false;
-    }
-    zs.next_in = const_cast<Bytef*>(raw.data() + outer.Pos());
-    zs.avail_in = static_cast<uInt>(raw.size() - outer.Pos());
-    size_t produced = 0;
-    for (;;) {
-        if (produced == blob->size()) {
-            blob->resize(blob->size() * 2);
-        }
-        zs.next_out = blob->data() + produced;
-        zs.avail_out = static_cast<uInt>(blob->size() - produced);
-        const int rc = inflate(&zs, Z_NO_FLUSH);
-        produced = blob->size() - zs.avail_out;
-        if (rc == Z_STREAM_END) break;
-        if (rc != Z_OK || (zs.avail_in == 0 && zs.avail_out != 0)) {
-            inflateEnd(&zs);
-            *errorOut = "zlib inflate error";
-            return false;
-        }
-    }
-    inflateEnd(&zs);
-    blob->resize(produced);
-    return true;
-}
-
 // World+0x2c9, which `World::World @005046b0` sets and nothing else writes.
 constexpr int64_t kRelationStepMs = 30000;
-
-// The sections are found by scanning for their tag, exactly as
-// mapview/mis.cpp's ParseMapManager does: World::LoadWorldSections is in no
-// dump, so the order of the top-level sections is not established.
-size_t FindTag(const std::vector<uint8_t>& blob, const char* tag, size_t from = 0) {
-    const size_t n = std::strlen(tag) + 1;   // include the NUL
-    for (size_t i = from; i + n < blob.size(); ++i) {
-        if (std::memcmp(blob.data() + i, tag, n) == 0) return i;
-    }
-    return std::string::npos;
-}
 
 bool EqualsCI(const std::string& a, const char* b) {
     size_t i = 0;
@@ -104,43 +40,6 @@ bool EqualsCI(const std::string& a, const char* b) {
             return false;
     }
     return i == a.size() && b[i] == 0;
-}
-
-// Player::SavePlayerSectionProperties @004df310: name, i32 side, 12 bytes,
-// i32, u16, u16, then five <Group Header> 3 records, then the rest.  Only
-// the name, the side and -- out of the nested <PInfoH> -- the team id are
-// needed here, and the team id is the u16 at PInfoH payload offset 13
-// (it is Player+0x39, which GetFactionRelationValue indexes the alignment
-// matrix with; the PlayerInfo writer is in no dump, so the offset is read
-// off the shipped data, where it agrees with every player's name prefix).
-std::vector<PlayerDef> ParsePlayers(const std::vector<uint8_t>& blob) {
-    std::vector<PlayerDef> players;
-    size_t at = FindTag(blob, "<Player>");
-    size_t info = FindTag(blob, "<PInfoH>");
-    while (at != std::string::npos) {
-        Reader r(blob.data(), blob.size());
-        r.Seek(at);
-        std::string tag;
-        int32_t v = 0;
-        r.FormatToken(&tag, &v);
-        PlayerDef p;
-        p.name = r.LengthPrefixedString();
-        p.side = r.I32();
-        if (r.Failed()) break;
-        if (info != std::string::npos && info > at) {
-            Reader ir(blob.data(), blob.size());
-            ir.Seek(info);
-            std::string it;
-            int32_t iv = 0;
-            ir.FormatToken(&it, &iv);
-            ir.Seek(ir.Pos() + 13);
-            p.team = static_cast<uint16_t>(ir.I16());
-        }
-        players.push_back(p);
-        at = FindTag(blob, "<Player>", at + 1);
-        info = FindTag(blob, "<PInfoH>", info + 1);
-    }
-    return players;
 }
 
 }  // namespace
@@ -251,250 +150,264 @@ namespace {
 // FindTriggerByName @00678a80 reads the name, looks the class up in the
 // registry and hands the stream to the new instance's Serialize.
 bool ReadScriptObj(Reader& r, ScriptObj* out, std::string* err) {
-    out->cls = r.LengthPrefixedString();
+    out->cls = r.TaggedString(&out->clsWide);
     if (r.Failed()) {
         *err = "truncated script object name";
         return false;
     }
     if (!out->esh.Read(r, err)) return false;
+    // What an action had done when its mission was saved.
+    out->esh.GetBool("started", &out->started);
+    out->esh.GetBool("finished", &out->finished);
     out->esh.GetBool("blocking", &out->blocking);
+    out->esh.GetFloat("nextTick", &out->nextTick);
+    if (out->cls == "Wait") out->esh.GetFloat("Expire", &out->waitUntil);
     return true;
 }
 
 }  // namespace
 
-std::vector<PlayerDef> MissionScript::LoadPlayers(const std::string& misPath) {
-    std::vector<uint8_t> blob;
-    std::string err;
-    if (!LoadWorldBlob(misPath, &blob, &err)) return {};
-    return ParsePlayers(blob);
-}
-
-bool MissionScript::Load(const std::string& misPath, std::string* errorOut) {
+// The sections after `<entity_file>`, in the order `World::Load @004e8900`
+// reads them.  Most carry no size, so each has to be read to reach the next.
+bool MissionScript::Load(const std::string& misPath, const std::vector<uint8_t>& sections,
+                         int32_t version, std::string* errorOut) {
     m_path = misPath;
-    std::vector<uint8_t> blob;
-    if (!LoadWorldBlob(misPath, &blob, errorOut)) return false;
+    m_sections = sections;
+    if (version < 0x32) {
+        // `World::LoadWorldSections @004eb870` reads these; no shipped map is one.
+        *errorOut = "<world> version " + std::to_string(version) + " isn't read";
+        return false;
+    }
+
+    Reader r(m_sections);
+    std::string tag;
+    int32_t v = 0;
+    auto expect = [&](const char* want) {
+        if (r.FormatToken(&tag, &v) && tag == want) return true;
+        *errorOut = std::string("expected ") + want + " before byte " + std::to_string(r.Pos());
+        return false;
+    };
+    auto strings = [&]() {
+        std::vector<std::string> out;
+        const uint32_t n = r.U32();
+        for (uint32_t i = 0; i < n && !r.Failed(); ++i) out.push_back(r.TaggedString());
+        return out;
+    };
+    auto matrix = [&](int8_t (*m)[9], ByteSpan* at) {
+        at->begin = r.Pos();
+        r.Read(m, 81);
+        at->end = r.Pos();
+    };
 
     // --- <world_zone> 2 ---------------------------------------------------
     // WorldZone::SaveWorldZoneProperties @00500130 writes, in this order, the
     // 12 bytes at WorldZone+0x18 (three floats), the name string at +0x24, the
     // 24 bytes at +0 (the box: min xyz then max xyz, in metres) and the byte at
     // +0x28.  The shipped data agrees field for field.
-    for (size_t at = FindTag(blob, "<world_zone>"); at != std::string::npos;
-         at = FindTag(blob, "<world_zone>", at + 1)) {
-        Reader r(blob.data(), blob.size());
-        r.Seek(at);
-        std::string tag;
-        int32_t v = 0;
-        r.FormatToken(&tag, &v);
+    for (uint32_t n = r.U32(); n > 0; --n) {
+        if (!expect("<world_zone>")) return false;
         WorldZone z;
         for (int i = 0; i < 3; ++i) z.colour[i] = ReadF32(r);
-        z.name = r.LengthPrefixedString();
+        z.name = r.TaggedString();
         for (int i = 0; i < 6; ++i) z.box[i] = ReadF32(r);
         z.flagB = r.U8();
-        if (r.Failed()) break;
         m_zones.push_back(z);
     }
 
     // --- <Player> 8 -------------------------------------------------------
-    m_players = ParsePlayers(blob);
-
-    // --- <Team> 2 and the 9x9 alignment matrix ----------------------------
-    // Each team is a name and five bytes.  After the ninth come the two
-    // `timerTableHeader` / `varTableHeader` blocks and then the 81-byte matrix
-    // World::InitWorldTeamsAndDefaults @00505200 keeps at World+0x520.
-    {
-        size_t at = FindTag(blob, "<Team>");
-        size_t last = at;
-        while (at != std::string::npos) {
-            Reader r(blob.data(), blob.size());
-            r.Seek(at);
-            std::string tag;
-            int32_t v = 0;
-            r.FormatToken(&tag, &v);
-            TeamDef t;
-            t.name = r.LengthPrefixedString();
-            t.enabled = r.U8();
-            if (r.Failed()) break;
-            m_teams.push_back(t);
-            last = at;
-            at = FindTag(blob, "<Team>", at + 1);
+    // Player::SavePlayerSectionProperties @004df310.
+    m_playerCountAt = r.Pos();
+    for (uint32_t n = r.U32(); n > 0; --n) {
+        PlayerDef p;
+        p.recordAt.begin = r.Pos();
+        if (!expect("<Player>")) return false;
+        p.name = r.TaggedString();
+        p.side = r.I32();
+        p.restAt = r.Pos();
+        r.Take(12 + 4 + 2 + 2);
+        for (int g = 0; g < 5; ++g) {
+            if (!expect("<Group Header>")) return false;
+            r.Take(r.U32());
         }
-        // The matrix ends immediately before <speechList>.
-        const size_t sl = FindTag(blob, "<speechList>", last);
-        if (sl != std::string::npos && sl >= 81) {
-            const uint8_t* m = blob.data() + sl - 81;
-            for (int a = 0; a < 9; ++a)
-                for (int b = 0; b < 9; ++b)
-                    m_align[a][b] = static_cast<int8_t>(m[a * 9 + b]);
-        }
-        // `World::LoadWorldSections @004eb870` copies it to the live one.
-        std::memcpy(m_relation, m_align, sizeof(m_relation));
-        m_relationStepMs = kRelationStepMs;
+        r.Take(4 + 1 + 12);
+        p.killsAt.begin = r.Pos();
+        for (uint32_t k = r.U32(); k > 0 && !r.Failed(); --k) p.kills.push_back(r.U32());
+        p.killsAt.end = r.Pos();
+        for (int list = 0; list < 2; ++list) r.Take(size_t{r.U32()} * 12);
+        // The team id is Player+0x39, which GetFactionRelationValue indexes
+        // the alignment matrix with.
+        if (!expect("<PInfoH>")) return false;
+        r.Take(5 + 4 + 4);
+        p.teamAt = r.Pos();
+        p.team = static_cast<uint16_t>(r.I16());
+        r.Take(32 + 4 * 2 + 4);
+        p.recordAt.end = r.Pos();
+        m_players.push_back(std::move(p));
     }
 
-    // --- <speech_node> 3 --------------------------------------------------
-    for (size_t at = FindTag(blob, "<speech_node>"); at != std::string::npos;
-         at = FindTag(blob, "<speech_node>", at + 1)) {
-        Reader r(blob.data(), blob.size());
-        r.Seek(at);
-        std::string tag;
-        int32_t v = 0;
-        r.FormatToken(&tag, &v);
+    // --- <Team> 2, always nine --------------------------------------------
+    for (int i = 0; i < 9; ++i) {
+        if (!expect("<Team>")) return false;
+        TeamDef t;
+        t.name = r.TaggedString();
+        t.enabled = r.U8();
+        r.Take(4);
+        m_teams.push_back(t);
+    }
+
+    // --- the timers, World+0x332 --------------------------------------------
+    m_timersAt.begin = r.Pos();
+    if (!expect("timerTableHeader")) return false;
+    for (uint32_t n = r.U32(); n > 0 && !r.Failed(); --n) {
+        const uint64_t lo = r.U32(), hi = r.U32();
+        m_timers.emplace_back();
+        m_timers.back().valueMs = static_cast<int64_t>(lo | (hi << 32));
+    }
+    {
+        const std::vector<std::string> names = strings();
+        for (size_t i = 0; i < m_timers.size() && i < names.size(); ++i) {
+            m_timers[i].name = names[i];
+        }
+    }
+    for (bool TimerState::*flag :
+         {&TimerState::descending, &TimerState::stopped, &TimerState::shown}) {
+        const uint32_t n = r.U32();
+        for (uint32_t i = 0; i < n && !r.Failed(); ++i) {
+            const bool on = r.U32() != 0;
+            if (i < m_timers.size()) m_timers[i].*flag = on;
+        }
+    }
+    m_timersAt.end = r.Pos();
+
+    // --- the mission variables, World+0x382 ---------------------------------
+    m_varsAt.begin = r.Pos();
+    if (!expect("varTableHeader")) return false;
+    {
+        const std::vector<std::string> names = strings(), values = strings();
+        for (size_t i = 0; i < names.size() && i < values.size(); ++i) m_vars[names[i]] = values[i];
+    }
+    m_varsAt.end = r.Pos();
+
+    // The matrix World::InitWorldTeamsAndDefaults @00505200 keeps at
+    // World+0x520: how the map has each team regard the others.
+    matrix(m_align, &m_alignAt);
+
+    // --- <speechList> 1 -----------------------------------------------------
+    if (!expect("<speechList>")) return false;
+    for (uint32_t n = r.U32(); n > 0; --n) {
+        if (!expect("<speech_node>")) return false;
         SpeechNode s;
         s.flag = r.U8() != 0;
-        s.name = r.LengthPrefixedString();
+        s.name = r.TaggedString();
         for (int i = 0; i < 6; ++i) {
-            s.line[i] = r.LengthPrefixedString();
-            s.event[i] = r.LengthPrefixedString();
+            s.line[i] = r.TaggedString();
+            s.event[i] = r.TaggedString();
         }
-        s.tail = r.LengthPrefixedString();
-        if (r.Failed()) break;
+        s.tail = r.TaggedString();
         m_speech.push_back(s);
     }
 
+    // World+0x571: how they regard each other as things stand.
+    matrix(m_relation, &m_relationAt);
+    m_relationStepMs = kRelationStepMs;
+
+    // --- <mnob> 2 -----------------------------------------------------------
+    if (version > 0x32) {
+        for (uint32_t n = r.U32(); n > 0; --n) {
+            if (!expect("<mnob>")) return false;
+            MinimapObj o;
+            o.x = r.I32();
+            o.y = r.I32();
+            o.name = r.TaggedString();
+            o.a = r.I32();
+            o.b = r.I32();
+            o.c = r.I32();
+            m_mnobs.push_back(o);
+        }
+    }
+
+    // --- <TriggerManager> 1 + <Trigger> 4 -----------------------------------
+    m_triggersAt.begin = r.Pos();
+    if (!expect("<TriggerManager>")) return false;
+    for (uint32_t n = r.U32(); n > 0; --n) {
+        if (!expect("<Trigger>")) return false;
+        Trigger t;
+        t.name = r.TaggedString(&t.nameWide);
+        t.delay = ReadF32(r);
+        t.nextEval = ReadF32(r);
+        t.armed = r.U8() != 0;
+        if (v > 1) t.repeat = r.U8() != 0;
+        if (v == 3) r.TaggedString();   // a field dropped in v4
+        for (std::vector<ScriptObj>* list : {&t.actions, &t.conds}) {
+            for (uint32_t k = r.U32(); k > 0; --k) {
+                ScriptObj o;
+                std::string err;
+                if (!ReadScriptObj(r, &o, &err)) {
+                    *errorOut = "trigger '" + t.name + "': " + err;
+                    return false;
+                }
+                list->push_back(std::move(o));
+            }
+        }
+        ComputeMask(t);
+        m_triggers.push_back(std::move(t));
+    }
+    m_triggersAt.end = r.Pos();
+
+    // World+0x62f and +0x630: whether the mission starts at an hour, and which.
+    const bool haveHour = r.U8() != 0;
+    const int32_t hour = r.I32();
+    if (haveHour) m_startingHour = std::max(0, std::min(23, hour));
+
     // --- <ambientSound> 3 -------------------------------------------------
-    // MILESTONE 13.  See the AmbientSound comment in script.h.  The last
-    // record is followed, untagged, by `LoadAmbientMusicAndOverlays`'s two
-    // fields, so the loop remembers where it stopped.
-    {
-        size_t after = std::string::npos;
-        for (size_t at = FindTag(blob, "<ambientSound>"); at != std::string::npos;
-             at = FindTag(blob, "<ambientSound>", at + 1)) {
-            Reader r(blob.data(), blob.size());
-            r.Seek(at);
-            std::string tag;
-            int32_t v = 0;
-            r.FormatToken(&tag, &v);
-            AmbientSound a;
-            a.name = r.LengthPrefixedString();
-            a.id = r.I32();
-            a.random = r.U8() != 0;
-            const int32_t nf = r.I32();
-            if (r.Failed() || nf < 0 || nf > 256) break;
-            for (int32_t i = 0; i < nf; ++i) a.files.push_back(r.LengthPrefixedString());
-            a.useRadius = r.U8() != 0;
-            for (int i = 0; i < 3; ++i) a.pos[i] = ReadF32(r);
-            a.minDist = r.I32();
-            a.maxDist = r.I32();
-            a.volume = r.I32();
-            a.volumeVar = ReadF32(r);
-            a.pitchVar = ReadF32(r);
-            a.looping = r.U8() != 0;
-            a.minTime = r.I32();
-            a.maxTime = r.I32();
-            a.timeOfDay = r.I32();
-            // 17 bytes that are zero in every shipped record, then
-            // `_notTimeOfDay`.  UNIDENTIFIED -- NOTES.md 69.5.
-            for (int i = 0; i < 17; ++i) r.U8();
-            a.notTimeOfDay = r.U8() != 0;
-            a.zone = r.LengthPrefixedString();
-            const int32_t no = r.I32();
-            if (r.Failed() || no < 0 || no > 64) break;
-            for (int32_t i = 0; i < no; ++i)
-                a.overrideZones.push_back(r.LengthPrefixedString());
-            if (r.Failed()) break;
-            m_ambients.push_back(a);
-            after = r.Pos();
-        }
-        if (after != std::string::npos) {
-            Reader r(blob.data(), blob.size());
-            r.Seek(after);
-            r.I32();                                   // zero in every mission
-            const std::string music = r.LengthPrefixedString();
-            const int32_t n = r.I32();
-            if (!r.Failed() && n >= 0 && n <= 32 && music.size() < 64) {
-                m_ambientMusic = music;
-                for (int32_t i = 0; i < n; ++i)
-                    m_ambientOverlays.push_back(r.LengthPrefixedString());
-                if (r.Failed()) m_ambientOverlays.clear();
-            }
-        }
+    // MILESTONE 13.  See the AmbientSound comment in script.h.
+    for (uint32_t n = r.U32(); n > 0; --n) {
+        if (!expect("<ambientSound>")) return false;
+        AmbientSound a;
+        a.name = r.TaggedString();
+        a.id = r.I32();
+        a.random = r.U8() != 0;
+        a.files = strings();
+        a.useRadius = r.U8() != 0;
+        for (int i = 0; i < 3; ++i) a.pos[i] = ReadF32(r);
+        a.minDist = r.I32();
+        a.maxDist = r.I32();
+        a.volume = r.I32();
+        a.volumeVar = ReadF32(r);
+        a.pitchVar = ReadF32(r);
+        a.looping = r.U8() != 0;
+        a.minTime = r.I32();
+        a.maxTime = r.I32();
+        a.timeOfDay = r.I32();
+        // How it was playing when saved (fade, on, volume, next play, time of
+        // day), zero in every shipped record.  Not read: a sound starts afresh
+        // after a load.  Then `_notTimeOfDay`.
+        r.Take(17);
+        a.notTimeOfDay = r.U8() != 0;
+        a.zone = r.TaggedString();
+        a.overrideZones = strings();
+        m_ambients.push_back(a);
     }
+    r.Take(4);   // World+0x659, zero in every mission
+    m_ambientMusic = r.TaggedString();
+    m_ambientOverlays = strings();
 
-    // --- <mnob> 2 ---------------------------------------------------------
-    for (size_t at = FindTag(blob, "<mnob>"); at != std::string::npos;
-         at = FindTag(blob, "<mnob>", at + 1)) {
-        Reader r(blob.data(), blob.size());
-        r.Seek(at);
-        std::string tag;
-        int32_t v = 0;
-        r.FormatToken(&tag, &v);
-        MinimapObj o;
-        o.x = r.I32();
-        o.y = r.I32();
-        o.name = r.LengthPrefixedString();
-        o.a = r.I32();
-        o.b = r.I32();
-        o.c = r.I32();
-        if (r.Failed()) break;
-        m_mnobs.push_back(o);
+    // --- the rest, which `<world>` grew version by version ------------------
+    m_restAt = r.Pos();
+    if (version > 0x3e) r.Read(m_editorLevels, sizeof(m_editorLevels));
+    if (version > 0x3f) {
+        const std::vector<std::string> added = strings();
+        m_completed = strings();
+        for (const std::string& key : added) m_objectives.push_back({key, IsCompleted(key)});
     }
-
-    // --- <TriggerManager> 1 + <Trigger> 4 ---------------------------------
-    const size_t tm = FindTag(blob, "<TriggerManager>");
-    if (tm != std::string::npos) {
-        Reader r(blob.data(), blob.size());
-        r.Seek(tm);
-        std::string tag;
-        int32_t v = 0;
-        r.FormatToken(&tag, &v);
-        const uint32_t count = r.U32();
-        if (count > 100000) {
-            *errorOut = "implausible trigger count";
-            return false;
-        }
-        for (uint32_t i = 0; i < count; ++i) {
-            std::string t;
-            int32_t tv = 0;
-            if (!r.FormatToken(&t, &tv) || t != "<Trigger>") {
-                *errorOut = "trigger " + std::to_string(i) + ": expected <Trigger>, got '" + t + "'";
-                return false;
-            }
-            Trigger tr;
-            tr.version = tv;
-            tr.name = r.LengthPrefixedString();
-            tr.delay = ReadF32(r);
-            tr.nextEval = ReadF32(r);
-            tr.armed = r.U8() != 0;
-            if (tv > 1) tr.repeat = r.U8() != 0;
-            if (tv == 3) r.LengthPrefixedString();   // a field dropped in v4
-            const uint32_t na = r.U32();
-            if (r.Failed() || na > 10000) {
-                *errorOut = "trigger '" + tr.name + "': bad action count";
-                return false;
-            }
-            for (uint32_t k = 0; k < na; ++k) {
-                ScriptObj o;
-                std::string err;
-                if (!ReadScriptObj(r, &o, &err)) {
-                    *errorOut = "trigger '" + tr.name + "' action " + std::to_string(k) + ": " + err;
-                    return false;
-                }
-                tr.actions.push_back(std::move(o));
-            }
-            const uint32_t nc = r.U32();
-            if (r.Failed() || nc > 10000) {
-                *errorOut = "trigger '" + tr.name + "': bad condition count";
-                return false;
-            }
-            for (uint32_t k = 0; k < nc; ++k) {
-                ScriptObj o;
-                std::string err;
-                if (!ReadScriptObj(r, &o, &err)) {
-                    *errorOut =
-                        "trigger '" + tr.name + "' condition " + std::to_string(k) + ": " + err;
-                    return false;
-                }
-                tr.conds.push_back(std::move(o));
-            }
-            ComputeMask(tr);
-            m_triggers.push_back(std::move(tr));
-        }
-        // The hour the mission starts at follows, with no tag of its own.
-        const bool haveHour = r.U8() != 0;
-        const int32_t hour = r.I32();
-        if (haveHour && !r.Failed()) m_startingHour = std::max(0, std::min(23, hour));
+    if (version > 0x40) r.Read(m_lightColours, sizeof(m_lightColours));
+    if (version > 0x43) m_objectivePopup = r.U8() != 0;
+    // Our own saves from before the script was saved can lack this last byte:
+    // they put version 70 on the sections of a version 68 map.
+    if (version > 0x44 && r.Pos() < r.Size()) m_minimapJammed = r.U8() != 0;
+    if (r.Failed()) {
+        *errorOut = "the script sections are cut short";
+        return false;
     }
 
     char buf[256];
@@ -506,6 +419,171 @@ bool MissionScript::Load(const std::string& misPath, std::string* errorOut) {
     m_info = buf;
     m_loaded = true;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Save
+// ---------------------------------------------------------------------------
+namespace {
+
+// An action with how far it has got, which `TriggerAction::Serialize
+// @0068c8f0` writes ahead of the action's own properties, each only when it
+// isn't at its default.  `ActionWait::Serialize @0067fc50` adds the deadline.
+ft::Esh WithProgress(const ScriptObj& a) {
+    bool started = false, finished = false;
+    float nextTick = 0.0f, expire = 0.0f;
+    a.esh.GetBool("started", &started);
+    a.esh.GetBool("finished", &finished);
+    a.esh.GetFloat("nextTick", &nextTick);
+    a.esh.GetFloat("Expire", &expire);
+    const bool waiting = a.cls == "Wait" && a.started;
+    if (started == a.started && finished == a.finished && nextTick == a.nextTick &&
+        (!waiting || expire == a.waitUntil)) {
+        return a.esh;
+    }
+    ft::Esh own = a.esh, esh;
+    for (const char* name : {"started", "finished", "blocking", "nextTick"}) own.Remove(name);
+    esh.version = own.version;
+    if (a.started) esh.PutBool("started", true);
+    if (a.finished) esh.PutBool("finished", true);
+    if (a.blocking) esh.PutBool("blocking", true);
+    if (a.nextTick != 0.0f) esh.PutFloat("nextTick", a.nextTick);
+    esh.props.insert(esh.props.end(), own.props.begin(), own.props.end());
+    if (waiting) esh.PutFloat("Expire", a.waitUntil);
+    return esh;
+}
+
+}  // namespace
+
+std::vector<uint8_t> MissionScript::Save(Scene& scene) {
+    // The original evaluates a speech or skill event at once; here one can be
+    // waiting for the next tick, and nothing in the file would hold it.
+    EvaluateEvents(scene);
+
+    ft::Writer w;
+    size_t copied = 0;
+    auto copyTo = [&](size_t end) {
+        w.Bytes(m_sections.data() + copied, end - copied);
+        copied = end;
+    };
+    auto replace = [&](const ByteSpan& s) {
+        copyTo(s.begin);
+        copied = s.end;
+    };
+
+    const auto kills = [&w](const PlayerDef& p) {
+        w.U32(static_cast<uint32_t>(p.kills.size()));
+        for (const uint32_t n : p.kills) w.U32(n);
+    };
+    replace({m_playerCountAt, m_playerCountAt + 4});
+    w.U32(static_cast<uint32_t>(m_players.size()));
+    for (const PlayerDef& p : m_players) {
+        if (p.recordAt.end == 0) {
+            // One an encounter brought.  RECONSTRUCTION: what isn't known of the
+            // record is as in the map's first player's.
+            const PlayerDef& like = m_players.front();
+            const uint8_t* bytes = m_sections.data();
+            w.Token("<Player>", 8);
+            w.Str(p.name);
+            w.I32(p.side);
+            w.Bytes(bytes + like.restAt, like.killsAt.begin - like.restAt);
+            kills(p);
+            w.Bytes(bytes + like.killsAt.end, like.teamAt - like.killsAt.end);
+            w.U16(static_cast<uint16_t>(p.team));
+            w.Bytes(bytes + like.teamAt + 2, like.recordAt.end - like.teamAt - 2);
+            continue;
+        }
+        replace(p.killsAt);
+        kills(p);
+        replace({p.teamAt, p.teamAt + 2});
+        w.U16(static_cast<uint16_t>(p.team));
+        copyTo(p.recordAt.end);
+    }
+
+    replace(m_timersAt);
+    w.Token("timerTableHeader", 2);
+    const uint32_t timers = static_cast<uint32_t>(m_timers.size());
+    w.U32(timers);
+    for (const TimerState& t : m_timers) w.I64(t.valueMs);
+    w.U32(timers);
+    for (const TimerState& t : m_timers) w.Str(t.name);
+    for (bool TimerState::*flag :
+         {&TimerState::descending, &TimerState::stopped, &TimerState::shown}) {
+        w.U32(timers);
+        for (const TimerState& t : m_timers) w.U32(t.*flag ? 1 : 0);
+    }
+
+    replace(m_varsAt);
+    w.Token("varTableHeader", 1);
+    w.U32(static_cast<uint32_t>(m_vars.size()));
+    for (const auto& kv : m_vars) w.Str(kv.first);
+    w.U32(static_cast<uint32_t>(m_vars.size()));
+    for (const auto& kv : m_vars) w.Str(kv.second);
+
+    replace(m_alignAt);
+    w.Bytes(m_align, sizeof(m_align));
+    replace(m_relationAt);
+    w.Bytes(m_relation, sizeof(m_relation));
+
+    // A one-shot trigger that has fired is gone:
+    // `Trigger::TriggerConditionUpdateTimer @00679050` has the manager delete it.
+    replace(m_triggersAt);
+    std::vector<const Trigger*> live;
+    for (const Trigger& t : m_triggers) {
+        if (!Spent(t)) live.push_back(&t);
+    }
+    w.Token("<TriggerManager>", 1);
+    w.U32(static_cast<uint32_t>(live.size()));
+    for (const Trigger* t : live) {
+        w.Token("<Trigger>", 4);
+        w.Str(t->name, t->nameWide);
+        w.F32(t->delay);
+        w.F32(t->nextEval);
+        w.U8(t->armed ? 1 : 0);
+        w.U8(t->repeat ? 1 : 0);
+        w.U32(static_cast<uint32_t>(t->actions.size()));
+        for (const ScriptObj& a : t->actions) {
+            w.Str(a.cls, a.clsWide);
+            WithProgress(a).Write(&w.b);
+        }
+        w.U32(static_cast<uint32_t>(t->conds.size()));
+        for (const ScriptObj& c : t->conds) {
+            w.Str(c.cls, c.clsWide);
+            c.esh.Write(&w.b);
+        }
+    }
+
+    copyTo(m_restAt);
+    w.Bytes(m_editorLevels, sizeof(m_editorLevels));
+    w.U32(static_cast<uint32_t>(m_objectives.size()));
+    for (const Objective& o : m_objectives) w.Str(o.key);
+    w.StrVec(m_completed);
+    w.Bytes(m_lightColours, sizeof(m_lightColours));
+    w.U8(m_objectivePopup ? 1 : 0);
+    w.U8(m_minimapJammed ? 1 : 0);
+    return std::move(w.b);
+}
+
+MissionExtra MissionScript::Extra() const {
+    MissionExtra x;
+    x.experience = m_experience;
+    x.reputation = m_reputation;
+    x.complete = m_missionComplete;
+    x.completeKey = m_missionCompleteKey;
+    x.deathText = m_deathText;
+    x.debrief = m_debrief;
+    x.relationStepMs = m_relationStepMs;
+    return x;
+}
+
+void MissionScript::RestoreExtra(const MissionExtra& x) {
+    m_experience = x.experience;
+    m_reputation = x.reputation;
+    m_missionComplete = x.complete;
+    m_missionCompleteKey = x.completeKey;
+    m_deathText = x.deathText;
+    m_debrief = x.debrief;
+    m_relationStepMs = x.relationStepMs;
 }
 
 // Trigger::TriggerComputeSpecialConditionMask @00679520.
@@ -539,10 +617,10 @@ std::pair<int32_t, int32_t> MissionScript::RelationCell(int32_t a, int32_t b) co
 // `SpawnPlayersAtMissionStart @00637050` has `SpawnPlayerAtAvailableSpawnPoint
 // @004f4fb0` put the squad's player on team 1.  Thirteen shipped maps leave that
 // player on "No Team", which everyone is hostile to.
-void MissionScript::SetSquadPlayer(int32_t player) {
+void MissionScript::SetSquadPlayer(int32_t player, bool restored) {
     if (player < 0 || player >= static_cast<int32_t>(m_players.size())) return;
     PlayerDef& p = m_players[static_cast<size_t>(player)];
-    if (p.side == 2) p.team = 1;
+    if (p.side == 2 && (!restored || p.team == 0)) p.team = 1;
 }
 
 // `World::SpawnRandomEncounterEntities @004f7690`: the good are on the squad's
@@ -670,6 +748,10 @@ std::vector<int32_t> MissionScript::EntitiesOfTeam(Scene& scene, const std::stri
         if (TeamOf(es[i].playerIndex) == idx) out.push_back(static_cast<int32_t>(i));
     }
     return out;
+}
+
+bool MissionScript::IsCompleted(const std::string& objective) const {
+    return std::find(m_completed.begin(), m_completed.end(), objective) != m_completed.end();
 }
 
 int32_t MissionScript::EntityByTag(Scene& scene, const std::string& tag) const {
@@ -865,8 +947,13 @@ bool MissionScript::EvaluateCondition(Scene& scene, const ScriptObj& c) {
     if (c.cls == "Quantity - Player Kills") {
         // `ConditionQuantityCheckPlayerKills::Evaluate @00691640`: the kills
         // `Player` has made of `of Player`'s entities, against `has killed`.
-        auto it = m_playerKills.find({c.PlayerRef("Player"), c.PlayerRef("of Player")});
-        return c.Qual("has killed").Evaluate(it == m_playerKills.end() ? 0 : it->second);
+        const size_t by = static_cast<size_t>(c.PlayerRef("Player"));
+        const size_t of = static_cast<size_t>(c.PlayerRef("of Player"));
+        uint32_t kills = 0;
+        if (by < m_players.size() && of < m_players[by].kills.size()) {
+            kills = m_players[by].kills[of];
+        }
+        return c.Qual("has killed").Evaluate(static_cast<int32_t>(kills));
     }
 
     if (c.cls == "Main Actor Alive") {
@@ -963,7 +1050,10 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
         for (const Objective& o : m_objectives) {
             if (o.key == key) return;
         }
-        m_objectives.push_back({key, false});
+        // The window ticks off whatever the completed list holds
+        // (`PopulateMissionCompleteEntityList @004b8d30`), so one completed
+        // before it was given shows as done.
+        m_objectives.push_back({key, IsCompleted(key)});
         if (a.Bool("with popup box", false)) m_objectivePopup = true;
         Logf("objective added: %s", key.c_str());
         return;
@@ -973,6 +1063,7 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
         for (Objective& o : m_objectives) {
             if (o.key == key) o.complete = true;
         }
+        if (!IsCompleted(key)) m_completed.push_back(key);
         m_objectivePopup = true;
         Logf("objective complete: %s", key.c_str());
         return;
@@ -1049,12 +1140,12 @@ void MissionScript::ExecuteAction(Scene& scene, ScriptObj& a) {
     }
     if (k == "Set Click Speech") {
         const int32_t e = EntityByTag(scene, a.Str("Set Click Speech for Unit"));
-        if (e >= 0) m_clickSpeech[e] = a.Str("to");
+        if (e >= 0) scene.EntitiesMut()[static_cast<size_t>(e)].clickSpeech = a.Str("to");
         return;
     }
     if (k == "Set Random Speech") {
         const int32_t e = EntityByTag(scene, a.Str("Set Random Speech for Unit"));
-        if (e >= 0) m_randomSpeech[e] = a.Str("to");
+        if (e >= 0) scene.EntitiesMut()[static_cast<size_t>(e)].randomSpeech = a.Str("to");
         return;
     }
     if (k == "Force Speech") {
@@ -1341,7 +1432,7 @@ void MissionScript::Tick(Scene& scene) {
     if (m_worldTextUntil <= now) m_worldText.clear();
 
     for (Trigger& t : m_triggers) {
-        if (!t.repeat && t.fireCount > 0) continue;
+        if (Spent(t)) continue;
         if ((t.mask & 1) != 0 && t.nextEval < m_realtime) {
             if (!t.armed) {
                 t.nextEval = t.delay + m_realtime;
@@ -1360,13 +1451,16 @@ void MissionScript::Tick(Scene& scene) {
         RunActions(scene, t);
         if (m_end != MissionEnd::None) break;
     }
+    EvaluateEvents(scene);
+}
 
+void MissionScript::EvaluateEvents(Scene& scene) {
     // Event-driven triggers (mask bit 2 "Speech Occured") are evaluated once
     // against the events raised this tick, then the queue is cleared.
     if (!m_pendingSpeechEvents.empty()) {
         for (Trigger& t : m_triggers) {
             if ((t.mask & 4) == 0) continue;
-            if (!t.repeat && t.fireCount > 0) continue;
+            if (Spent(t)) continue;
             bool all = true;
             for (const ScriptObj& c : t.conds) {
                 if (!EvaluateCondition(scene, c)) {
@@ -1384,7 +1478,7 @@ void MissionScript::Tick(Scene& scene) {
         m_skillEvent = &ev;
         for (Trigger& t : m_triggers) {
             if ((t.mask & 2) == 0) continue;
-            if (!t.repeat && t.fireCount > 0) continue;
+            if (Spent(t)) continue;
             bool all = true;
             for (const ScriptObj& c : t.conds) {
                 if (!EvaluateCondition(scene, c)) {
@@ -1409,7 +1503,11 @@ void MissionScript::RaiseSkillEvent(const std::string& skill, int32_t user, int3
 
 void MissionScript::CountPlayerKill(int32_t killerPlayer, int32_t victimPlayer) {
     if (killerPlayer < 0 || victimPlayer < 0) return;
-    ++m_playerKills[{killerPlayer, victimPlayer}];
+    if (static_cast<size_t>(killerPlayer) >= m_players.size()) return;
+    std::vector<uint32_t>& kills = m_players[static_cast<size_t>(killerPlayer)].kills;
+    const size_t of = static_cast<size_t>(victimPlayer);
+    if (of >= kills.size()) kills.resize(of + 1);
+    ++kills[of];
 }
 
 void MissionScript::RaiseSpeechEvent(const std::string& event) {
@@ -1534,6 +1632,49 @@ std::string DescribeObj(const ScriptObj& o) {
 }
 
 }  // namespace
+
+std::string MissionScript::DescribeState() const {
+    std::string s;
+    auto add = [&](const std::string& line) { s += "SCRIPT " + line + "\n"; };
+    for (const auto& kv : m_vars) add("var " + kv.first + " = " + kv.second);
+    for (const auto& kv : m_cvars) add("campaign var " + kv.first + " = " + kv.second);
+    for (const TimerState& t : m_timers) {
+        add("timer " + t.name + " " + std::to_string(t.valueMs) + (t.descending ? " down" : " up") +
+            (t.stopped ? " stopped" : "") + (t.shown ? " shown" : ""));
+    }
+    for (const Objective& o : m_objectives) {
+        add("objective " + o.key + (IsCompleted(o.key) ? " completed" : ""));
+    }
+    for (size_t i = 0; i < m_players.size(); ++i) {
+        std::string kills;
+        for (size_t k = 0; k < m_players[i].kills.size(); ++k) {
+            const uint32_t n = m_players[i].kills[k];
+            if (n != 0) kills += " " + std::to_string(k) + ":" + std::to_string(n);
+        }
+        add("player " + std::to_string(i) + " team " + std::to_string(m_players[i].team) +
+            (kills.empty() ? "" : " kills" + kills));
+    }
+    for (int32_t a = 0; a < 9; ++a) {
+        for (int32_t b = 0; b < 9; ++b) {
+            if (m_relation[a][b] == m_align[a][b]) continue;
+            add("relation " + std::to_string(a) + "," + std::to_string(b) + " " +
+                std::to_string(m_align[a][b]) + " now " + std::to_string(m_relation[a][b]));
+        }
+    }
+    size_t live = 0, armed = 0, begun = 0;
+    for (const Trigger& t : m_triggers) {
+        if (Spent(t)) continue;
+        ++live;
+        if (t.armed) ++armed;
+        for (const ScriptObj& a : t.actions) begun += a.started && !a.finished ? 1 : 0;
+    }
+    add("triggers " + std::to_string(live) + " armed " + std::to_string(armed) +
+        " actions under way " + std::to_string(begun));
+    add("experience " + std::to_string(m_experience) + " reputation " +
+        std::to_string(m_reputation) + " debrief " + std::to_string(m_debrief.size()) +
+        (m_missionComplete ? " complete " + m_missionCompleteKey : ""));
+    return s;
+}
 
 std::string MissionScript::Describe() const {
     std::string s = m_info + "\n";

@@ -1248,6 +1248,10 @@ public:
         if (i >= 0 && static_cast<size_t>(i) < m_entities.size()) m_entities[static_cast<size_t>(i)].name = n;
     }
 
+    // The parts of an entity's record that play or the script changes: its
+    // player and speech, and the state of a door, container, switch, console,
+    // alarm or light.
+    void SaveObjectState(const LiveEntity& e, const std::string& entPath, Esh* esh) const;
     const std::vector<LiveEntity>& Entities() const { return m_entities; }
     // MILESTONE 12: the campaign layer restores a squad member's carried state
     // (HP, XP, inventory) onto the freshly spawned entity after Load, and

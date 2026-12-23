@@ -1986,6 +1986,7 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     g.scenep->Script().SetCarriedReputation(g.camp.reputation);
     g.scenep->Script().SetCampaignVars(g.camp.vars);
     if (restoring) {
+        g.scenep->Script().RestoreExtra(g.camp.mission);
         ApplyRosterToRestoredSquad();
     } else {
         ApplyRosterToScene();
@@ -2267,6 +2268,10 @@ void SaveMissionSnapshot() {
     HarvestSquadIntoRoster();
     g.camp.timeMs = g.scenep->GameTimeMs();
     g.camp.healedMs = g.scenep->HealedMs();
+    // The campaign variables the script has set so far, and what it knows that
+    // `<world>` has no place for.
+    for (const auto& kv : g.scenep->Script().CVars()) g.camp.SetVar(kv.first, kv.second);
+    g.camp.mission = g.scenep->Script().Extra();
     // `Campaign::SaveMissionToCampaign @006a0020` names the blob
     // `<missionBaseName>.sav` in the campaign scratch directory, and
     // `Campaign::MatchesMissionName @006a0a10` is what accepts it back.
@@ -2853,14 +2858,24 @@ void RunCamScript() {
                 for (size_t k = 0; k < sq.size(); ++k) {
                     const LiveEntity& e = es[static_cast<size_t>(sq[k])];
                     std::printf("STATE unit %zu %s at %d,%d,%d hp=%d/%d xp=%d lvl=%d dead=%d "
-                                "ammo=%d w=%s pack=%zu\n",
+                                "ammo=%d w=%s pack=%zu entity=%d\n",
                                 k, e.label.c_str(), e.world[0], e.world[1], e.world[2], e.hp,
                                 e.maxHp, e.attr.experience, e.level, e.dead ? 1 : 0, e.ammo,
-                                e.weapon.valid ? e.weapon.path.c_str() : "-", e.inventory.size());
+                                e.weapon.valid ? e.weapon.path.c_str() : "-", e.inventory.size(),
+                                sq[k]);
                 }
                 std::printf("STATE objectives %zu exitgrids %d\n",
                             g.scenep->Script().Objectives().size(),
                             g.scenep->Script().ExitGridsOn() ? 1 : 0);
+                std::fputs(g.scenep->Script().DescribeState().c_str(), stdout);
+                for (size_t k = 0; k < es.size(); ++k) {
+                    const LiveEntity& e = es[k];
+                    if (!e.isDoor && !e.isContainer && !e.activeState && !e.broken) continue;
+                    std::printf("STATE object %zu %s at %d,%d player=%d %s%s%s%s\n", k,
+                                e.className.c_str(), e.world[0], e.world[2], e.playerIndex,
+                                e.action.c_str(), e.isLocked ? " locked" : "",
+                                e.activeState ? " on" : "", e.broken ? " broken" : "");
+                }
             }
         } else if (verb == "encounters") {
             // `ActionSetRandomEncounterEnabled::Vtable15 @0068a770` sets the

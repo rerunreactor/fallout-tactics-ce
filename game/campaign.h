@@ -43,6 +43,7 @@
 #include "combat.h"
 #include "encounter.h"
 #include "esh.h"
+#include "script.h"
 
 namespace game {
 
@@ -318,6 +319,8 @@ public:
     std::map<std::string, std::string> vars;   // the campaign VarTable
 
     std::string currentMission;           // "" on the world map
+    // What the running mission's script knows, as a save carries it.
+    MissionExtra mission;
     int32_t reputation = 0;
 
     // --- travel ----------------------------------------------------------
