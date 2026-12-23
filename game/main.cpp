@@ -493,7 +493,10 @@ bool RunFlagFor(const game::LiveEntity& e, bool shift) {
     if (g.runMode == 2) shiftBit = !shiftBit;      // Always Run inverts shift
     bool run = shiftBit;
     if (!shiftBit && g.runMode == 1) {             // Smart Run
-        if (e.posture == "Stand" && (!e.sneaking || e.attr.silentRunning != 0)) run = true;
+        if (e.posture == "Stand" &&
+            (!e.sneaking || e.attr.perks[kPerkSilentRunning] != 0)) {
+            run = true;
+        }
     }
     return run;
 }
@@ -4433,6 +4436,13 @@ static int RunGame(int argc, char** argv) {
                 std::printf(" skills=");
                 for (int k = 0; k < game::kSkillCount; ++k)
                     std::printf("%s%d", k ? "," : "", e.attr.skills[k]);
+                std::string perks;
+                for (int k = 0; k < game::kPerkCount; ++k) {
+                    if (e.attr.perks[k] == 0) continue;
+                    perks += (perks.empty() ? "" : ",") + std::string(game::PerkName(k)) + ":" +
+                             std::to_string(e.attr.perks[k]);
+                }
+                std::printf(" perks=%s", perks.empty() ? "-" : perks.c_str());
             }
             std::printf("\n");
         }

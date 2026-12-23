@@ -80,8 +80,8 @@ int GrantExperience(Attributes* a, const Attributes& eff, int32_t amount, bool s
     if (hpGained != nullptr) *hpGained = 0;
     if (amount <= 0) return 0;
     const int before = LevelForExperience(a->experience);
-    if (swiftLearner && eff.swiftLearner != 0) {
-        amount += std::max(1, (eff.swiftLearner * amount * 5) / 100);
+    if (swiftLearner && eff.perks[kPerkSwiftLearner] != 0) {
+        amount += std::max(1, (eff.perks[kPerkSwiftLearner] * amount * 5) / 100);
     }
     if (a->experience > 1000000000) return 0;
     a->experience += amount;
@@ -91,8 +91,8 @@ int GrantExperience(Attributes* a, const Attributes& eff, int32_t amount, bool s
     // the original), the skill points, and `endurance / 2 + 3` hit points --
     // doubled by Brutish Hulk -- plus 4 per rank of Lifegiver.
     int32_t hpPerLevel = eff.endurance / 2 + 3;
-    if (eff.brutishHulk != 0) hpPerLevel += hpPerLevel;
-    if (eff.lifegiver > 0) hpPerLevel += 4 * eff.lifegiver;
+    if (eff.perks[kPerkBrutishHulk] != 0) hpPerLevel += hpPerLevel;
+    if (eff.perks[kPerkLifegiver] > 0) hpPerLevel += 4 * eff.perks[kPerkLifegiver];
     for (int i = 0; i < levels; ++i) {
         a->levSincePerk += 1;
         if (a->levSincePerk >= eff.levelsPerPerk) {
@@ -369,6 +369,32 @@ int32_t CriticalDamageMultiplier(Rng* rng, int32_t critFlags, bool targetIsPlaye
 // Attributes
 // ---------------------------------------------------------------------------
 
+const char* const kPerkNames[kPerkCount] = {
+    "awareness", "bonusHtHAttacks", "bonusHtHDamage", "bonusMove", "bonusRangedDamage",
+    "bonusRateofFire", "fasterHealing", "moreCriticals", "nightVision", "radResistance",
+    "toughness", "strongBack", "sharpshooter", "silentRunning", "survivalist",
+    "masterTrader", "educated", "healer", "fortuneFinder", "betterCriticals", "slayer",
+    "sniper", "silentDeath", "actionBoy", "lifegiver", "dodger", "snakeater", "mrFixit",
+    "medic", "masterThief", "heaveHo", "pickpocket", "ghost", "explorer", "flowerChild",
+    "pathfinder", "scout", "mysteriousStranger", "ranger", "quickPockets", "swiftLearner",
+    "tag", "mutate", "adrenalineRush", "cautiousNature", "comprehension",
+    "demolitionExpert", "gambler", "gainStrength", "gainPerception", "gainEndurance",
+    "gainCharisma", "gainIntelligence", "gainAgility", "gainLuck", "harmless",
+    "hereandNow", "hthEvade", "lightStep", "livingAnatomy", "negotiator", "packRat",
+    "pyromaniac", "quickRecovery", "salesman", "stonewall", "thief", "weaponHandling",
+    "stuntMan", "crazyBomber", "roadWarrior", "gunner", "leadFoot", "tunnelRat", "bracing",
+    "flexible", "bendTheRules", "breakTheRules", "loner", "teamPlayer", "leader",
+    "hitTheDeck", "boneHead", "brownNoser", "dieHard", "drunkenMaster", "stat", "radChild",
+    "cancerousGrowth", "bonsai", "steadyArm", "psychotic", "toughHide", "deathSense",
+    "brutishHulk", "talonOfFear", "hideOfScars", "wayOfTheFruit", "twitchGamer",
+    "bluffMaster", "divineFavour",
+};
+
+const char* PerkName(int index) {
+    if (index < 0 || index >= kPerkCount) return "";
+    return kPerkNames[index];
+}
+
 const char* OTraitName(int index) {
     // The `.rdata` table at 0x008a42d0, verbatim.
     static const char* const kNames[kOTraitCount] = {
@@ -502,7 +528,7 @@ void Attributes::Derive() {
 
     // ---- Attributes::SumFinalAttributes @ 006088d0 -------------------------
     skillPerLevel += intelligence * 2;
-    if (otrait[kOtDoAdrenalineRush]) strength += adrenalineRush;
+    if (otrait[kOtDoAdrenalineRush]) strength += perks[kPerkAdrenalineRush];
     // (the race stat limits `FUN_00626e10(traits.race)` clamps to are a table
     // this port does not read; no shipped sheet is outside them.)
     maxCarryWeight += strength * 25;
@@ -515,13 +541,13 @@ void Attributes::Derive() {
         poisonResist += endurance * 5;
     }
     if (!otrait[kOtKamikaze]) armorClass += agility;
-    if (otrait[kOtDoHthEvade]) armorClass += (hthEvade * skills[kSkillUnarmed]) / 8;
+    if (otrait[kOtDoHthEvade]) armorClass += (perks[kPerkHthEvade] * skills[kSkillUnarmed]) / 8;
     armorClass += bonusAc;
     meleeDamage += std::max(0, strength - (otrait[kOtDomesticated] ? 10 : 6));
     if (otrait[kOtDoDieHard]) {
-        for (int i = 0; i < kDamageTypeCount; ++i) resist[i] += dieHard * 10;
-        radResist += dieHard * 10;
-        poisonResist += dieHard * 10;
+        for (int i = 0; i < kDamageTypeCount; ++i) resist[i] += perks[kPerkDieHard] * 10;
+        radResist += perks[kPerkDieHard] * 10;
+        poisonResist += perks[kPerkDieHard] * 10;
     }
     if (otrait[kOtDoDrunkenMaster]) skills[kSkillUnarmed] += 20;
     if (otrait[kOtNightPerson]) {
@@ -646,6 +672,8 @@ bool ReadAttribsBinary(const std::vector<uint8_t>& payload, Attributes* out, boo
             out->otrait[i] = true;
         }
     }
+    // Then the perks' ranks, as int32 again: 111 of them, the last ten unused.
+    for (int i = 0; i < kPerkCount; ++i) put(out->perks[i], get(76 + i));
     return true;
 }
 
@@ -739,24 +767,9 @@ bool ReadAttributes(const Esh& block, Attributes* out, bool additive) {
     }
     if (block.GetNested("Perks", &sub, &err)) {
         any = true;
-        ReadNamedInt(sub, "sharpshooter", &out->sharpshooter, additive);
-        // MILESTONE 18: the run rule's one perk read.
-        ReadNamedInt(sub, "silentrunning", &out->silentRunning, additive);
-        ReadNamedInt(sub, "bonusRangedDamage", &out->bonusRangedDamage, additive);
-        ReadNamedInt(sub, "betterCriticals", &out->betterCriticals, additive);
-        ReadNamedInt(sub, "bonusMove", &out->bonusMove, additive);
-        ReadNamedInt(sub, "steadyArm", &out->steadyArm, additive);
-        // MILESTONE 21: the four `SumFinalAttributes` / heal-arm perk reads.
-        // The spellings are the executable's own (`adrenalineRush`, `hthEvade`,
-        // `dieHard`, `healer` all appear verbatim in `.rdata`).
-        ReadNamedInt(sub, "adrenalineRush", &out->adrenalineRush, additive);
-        ReadNamedInt(sub, "hthEvade", &out->hthEvade, additive);
-        ReadNamedInt(sub, "dieHard", &out->dieHard, additive);
-        ReadNamedInt(sub, "healer", &out->healer, additive);
-        ReadNamedInt(sub, "swiftLearner", &out->swiftLearner, additive);
-        ReadNamedInt(sub, "lifegiver", &out->lifegiver, additive);
-        ReadNamedInt(sub, "brutishHulk", &out->brutishHulk, additive);
-        ReadNamedInt(sub, "hitTheDeck", &out->hitTheDeck, additive);
+        for (int i = 0; i < kPerkCount; ++i) {
+            ReadNamedInt(sub, kPerkNames[i], &out->perks[i], additive);
+        }
     }
     return any;
 }

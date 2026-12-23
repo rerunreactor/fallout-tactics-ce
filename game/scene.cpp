@@ -2784,7 +2784,8 @@ void Scene::StepMovement(LiveEntity& e) {
         if (e.posture == "Crouch") divisor = k::kHexPerApCrouch;
         else if (e.posture == "Prone") divisor = k::kHexPerApProne;
         float hexesPerAp =
-            (static_cast<float>(e.attr.bonusMove) * k::kBonusMovePerRank + 1.0f) * divisor;
+            (static_cast<float>(e.attr.perks[kPerkBonusMove]) * k::kBonusMovePerRank + 1.0f) *
+            divisor;
         if (hexesPerAp > 0.0f) {
             e.ap -= moved / hexesPerAp;
             if (e.ap < 0.05f) e.ap = 0.0f;
@@ -3806,7 +3807,7 @@ bool Scene::ComputeHitChance(int32_t attackerIdx, int32_t targetIdx, HitTerms* o
     // scaled by the light, and every unit beyond it costs 4.
     const float freeRange = static_cast<float>(out->rangeClass) *
                             (static_cast<float>(a.attr.perception) +
-                             static_cast<float>(a.attr.sharpshooter * 2)) *
+                             static_cast<float>(a.attr.perks[kPerkSharpshooter] * 2)) *
                             out->light;
     const int32_t rangePenalty =
         static_cast<int32_t>((rdist - freeRange) * k::kRangePenaltyPerUnit);
@@ -4122,7 +4123,7 @@ void Scene::ResolveAttack(LiveEntity& e) {
                                   e.attr.criticalChance;
         int32_t critFlags = 0;
         const int32_t hits = RollHits(terms.total, shots, false, critBonus,
-                                      e.attr.betterCriticals != 0, CriticalWaived(t),
+                                      e.attr.perks[kPerkBetterCriticals] != 0, CriticalWaived(t),
                                       &critFlags);
         if (hits > 0) {
             ApplyHit(e, t, hits, critFlags);
@@ -4334,7 +4335,7 @@ int32_t Scene::RollBurstCritical(const LiveEntity& e, const LiveEntity& target,
     if (CriticalWaived(target)) return 0;
     const float spread = m_rng.Range(1.0f, static_cast<float>(margin + 1));   // drawn first
     int32_t v = static_cast<int32_t>(spread + m_rng.Range(0.0f, 100.0f));
-    if (e.attr.betterCriticals != 0) {
+    if (e.attr.perks[kPerkBetterCriticals] != 0) {
         v = static_cast<int32_t>(static_cast<float>(v) * k::kBetterCriticals);
     }
     if (e.attr.otrait[kOtHeavyHanded]) v = m_rng.RangeI(1.0f, static_cast<float>(v));
@@ -4538,7 +4539,7 @@ void Scene::DamageBandOf(const LiveEntity& attacker, int32_t* minOut, int32_t* m
             d += attacker.attr.meleeDamage;    // where Strength enters
         } else {
             d = static_cast<int32_t>(
-                (1.0f + static_cast<float>(attacker.attr.bonusRangedDamage) *
+                (1.0f + static_cast<float>(attacker.attr.perks[kPerkBonusRangedDamage]) *
                             k::kBonusRangedDamagePerRank) *
                 static_cast<float>(d));
         }
@@ -4635,7 +4636,7 @@ void Scene::ApplyHit(LiveEntity& attacker, LiveEntity& target, int32_t hits, int
     }
     // Hit the Deck: `ApplyRadiusDamageToTarget` halves a blast victim's
     // damage (`trunc(damage * 0.5)`) before the message reaches it.
-    if (blast && target.attr.hitTheDeck > 0) total /= 2;
+    if (blast && target.attr.perks[kPerkHitTheDeck] > 0) total /= 2;
 
     const int32_t hpBefore = target.hp;
     const bool wasDisabled = target.isVehicle && VehicleDisabled(target);
@@ -4946,7 +4947,7 @@ bool Scene::HitRateTest(int32_t attacker, int32_t target, int32_t n, HitTerms* t
     for (int32_t i = 0; i < n; ++i) {
         int32_t crit = 0;
         *hits += RollHits(terms->total, perAttack, burst, critBonus,
-                          a.attr.betterCriticals != 0,
+                          a.attr.perks[kPerkBetterCriticals] != 0,
                           CriticalWaived(m_entities[static_cast<size_t>(target)]), &crit);
         *shots += perAttack;
         if (crits != nullptr && crit != 0) ++*crits;
@@ -7183,8 +7184,8 @@ bool Scene::UseSkill(int32_t actor, const std::string& skill, int32_t target,
         const int32_t base = chance * 35 / 100;
         int32_t lo = doctor ? base : base * 75 / 100;
         int32_t hi = doctor ? base * 166 / 100 : base * 125 / 100;
-        lo += a.attr.healer * 4;
-        hi += a.attr.healer * 4;
+        lo += a.attr.perks[kPerkHealer] * 4;
+        hi += a.attr.perks[kPerkHealer] * 4;
         if (!doctor && r.critical) { lo *= 2; hi *= 2; }
         if (hi < lo) hi = lo;
         if (doctor && r.critical && !t.knockedDown) {
