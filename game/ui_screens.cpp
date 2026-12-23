@@ -2377,8 +2377,10 @@ bool Ui::Equip(Scene* scene, int32_t entity, int32_t from, int32_t to) {
                               : (to == 0 || to == 1) && !e.HandUnarmed(to) && e.Hand(to).valid;
     if (full && from >= 3) {
         // What is there goes to the pack first, but only for something that fits.
-        const std::string cls = e.inventory[static_cast<size_t>(from - 3)].cls;
-        const bool fits = to == 2 ? cls == "Armour" || cls == "Armor" : cls == "Weapon";
+        const LiveEntity::InvItem& item = e.inventory[static_cast<size_t>(from - 3)];
+        const bool fits = to == 2 ? (item.cls == "Armour" || item.cls == "Armor") &&
+                                        scene->CanWear(entity, item)
+                                  : item.cls == "Weapon";
         // Its stack may grow, but nothing before `from` moves.
         if (fits && !scene->MoveItem(entity, to, 3 + static_cast<int32_t>(e.inventory.size()),
                                      &why)) {

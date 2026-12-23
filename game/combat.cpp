@@ -927,7 +927,67 @@ void ReadMode(const Esh& m, WeaponMode* out) {
 }
 }  // namespace
 
+namespace {
+void ReadNeeds(const Esh& esh, int32_t needs[7]) {
+    Esh block;
+    std::string err;
+    if (!esh.GetNested("Requirements", &block, &err)) return;
+    Attributes a;
+    a.strength = a.perception = a.endurance = a.charisma = 0;
+    a.intelligence = a.agility = a.luck = 0;
+    ReadAttributes(block, &a, false);
+    const int32_t asked[7] = {a.strength,     a.perception, a.endurance, a.charisma,
+                              a.intelligence, a.agility,    a.luck};
+    std::copy(asked, asked + 7, needs);
+}
+
+bool OneOf(const std::string& s, std::initializer_list<const char*> list) {
+    return std::any_of(list.begin(), list.end(), [&](const char* x) { return s == x; });
+}
+}  // namespace
+
+bool RaceCanUse(const std::string& race, const std::string& itemType, bool prone) {
+    // `0062c270`: what can't be used lying down.
+    if (prone && ((race == "Mutant" && itemType == "Pistol") ||
+                  OneOf(itemType, {"Unarmed", "Knife", "Club", "Spear", "Minigun"}))) {
+        return false;
+    }
+    if (OneOf(itemType, {"", "None", "Unarmed"})) return true;
+    if (OneOf(race, {"Tribal", "Raider", "Reaver"})) {
+        return !OneOf(itemType, {"Ghoul", "Mutant"});
+    }
+    if (race == "BOS") return !OneOf(itemType, {"Ghoul", "Raider", "Reaver", "Mutant"});
+    if (race == "Mutant") {
+        return !OneOf(itemType, {"Leather", "Metal", "Environmental", "Power", "Raider",
+                                 "Reaver", "Ghoul", "Pistol", "SMG", "Rifle"});
+    }
+    if (race == "Ghoul") {
+        return !OneOf(itemType, {"Leather", "Metal", "Raider", "Reaver", "Mutant"});
+    }
+    if (OneOf(race, {"UniqueHumanoid", "UniqueOther", "PipBoy"})) return true;
+    const bool big = OneOf(race, {"RobotHumanoid", "TribalLarge", "RaiderLarge", "RaiderHuge",
+                                  "ReaverHuge"});
+    if (big && OneOf(itemType, {"Knife", "Club", "Spear", "SMG", "Rifle", "Heavy", "Minigun",
+                                "Rocket", "firstAid", "Pistol"})) {
+        return true;
+    }
+    if (race == "CitizenAlpha" && itemType == "Pistol") return true;
+    return race == "RobotHumanoid" &&
+           !OneOf(itemType, {"Leather", "Metal", "Environmental", "Power", "Raider", "Reaver",
+                             "Ghoul", "Mutant"});
+}
+
+bool MeetsNeeds(const Attributes& a, const int32_t needs[7], int32_t strengthBonus) {
+    const int32_t have[7] = {a.strength + strengthBonus, a.perception, a.endurance, a.charisma,
+                             a.intelligence, a.agility, a.luck};
+    for (int i = 0; i < 7; ++i) {
+        if (have[i] < needs[i]) return false;
+    }
+    return true;
+}
+
 bool ReadWeapon(const Esh& esh, WeaponDef* out) {
+    ReadNeeds(esh, out->needs);
     if (!esh.GetInt("Minimum Damage", &out->minDamage)) {
         // Explosives spell it differently.
         esh.GetInt("Min Damage", &out->minDamage);
@@ -1053,6 +1113,7 @@ bool ReadArmour(const Esh& esh, ArmourDef* out) {
     if (esh.GetNested("Effect", &effect, &err)) {
         ReadAttributes(effect, &a, false);
     }
+    ReadNeeds(esh, out->needs);
     out->armorClass = a.armorClass;
     for (int i = 0; i < kDamageTypeCount; ++i) {
         out->thresh[i] = a.thresh[i];

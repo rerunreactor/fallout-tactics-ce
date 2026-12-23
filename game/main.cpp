@@ -1414,27 +1414,70 @@ void CampaignLeaveMission();
 // STOCK: campaign.txt's `quarterMaster = { tag ; count ; path }` rows, unlocked
 // by mission tag, which is the list below.  Issuing is "arm whoever is unarmed
 // from what is in stock", which is this port's policy.
+const ft::EntProto* StockProto(const std::string& entPath) {
+    static ft::PathIndex index(g.camOpt.entDir, "entities/", ".ent");
+    static ft::EntProtoCache cache(&index);
+    std::string err;
+    return entPath.empty() ? nullptr : cache.Get(entPath, &err);
+}
+
+// What a weapon fires, or what an ammunition is: empty when it has no type.
+std::string AmmoTypeOf(const std::string& entPath) {
+    const ft::EntProto* proto = StockProto(entPath);
+    std::string type;
+    if (proto != nullptr && !proto->block.esh.GetString("Type of ammo", &type)) {
+        proto->block.esh.GetString("Ammo Type", &type);
+    }
+    return type == "None" ? std::string() : type;
+}
+
+std::string RaceOf(const std::string& entPath) {
+    const ft::EntProto* proto = StockProto(entPath);
+    std::string race;
+    if (proto != nullptr && !proto->block.esh.GetString("Race Type", &race)) {
+        proto->block.esh.GetString("Item Type", &race);
+    }
+    return race;
+}
+
+// Whether a member could use a weapon or an armour (`Actor::CanUseItem
+// @00558f60`), so that nobody is issued one that stays useless.
+bool CanBeIssued(const std::string& entPath, const std::string& race, const Attributes& attr) {
+    const ft::EntProto* proto = StockProto(entPath);
+    if (proto == nullptr) return false;
+    if (proto->block.className == "Weapon") {
+        WeaponDef w;
+        ReadWeapon(proto->block.esh, &w);
+        return RaceCanUse(race, w.itemType, false) &&
+               MeetsNeeds(attr, w.needs, 3 * attr.perks[kPerkWeaponHandling]);
+    }
+    ArmourDef a;
+    ReadArmour(proto->block.esh, &a);
+    return RaceCanUse(race, a.itemType, false) && MeetsNeeds(attr, a.needs, 0);
+}
+
 // The stock take, shared by the bunker screen and by `--issue`.
-std::string QmTake(std::map<std::string, int32_t>* stock, const std::string& want, int32_t n) {
+std::string QmTake(std::map<std::string, int32_t>* stock, const std::string& want, int32_t n,
+                   const std::string& race, const Attributes& attr) {
     for (auto& kv : *stock) {
         if (kv.second < n) continue;
         if (kv.first.find(want) == std::string::npos) continue;
+        if (!CanBeIssued(kv.first, race, attr)) continue;
         kv.second -= n;
         return kv.first;
     }
     return std::string();
 }
 
-// What a weapon fires, or what an ammunition is: empty when it has no type.
-std::string AmmoTypeOf(const std::string& entPath) {
-    static ft::PathIndex index(g.camOpt.entDir, "entities/", ".ent");
-    static ft::EntProtoCache cache(&index);
-    std::string err, type;
-    const ft::EntProto* proto = entPath.empty() ? nullptr : cache.Get(entPath, &err);
-    if (proto != nullptr && !proto->block.esh.GetString("Type of ammo", &type)) {
-        proto->block.esh.GetString("Ammo Type", &type);
+// A rifle, then an SMG, then a pistol, then a blade.
+std::string QmTakeWeapon(std::map<std::string, int32_t>* stock, const std::string& race,
+                         const Attributes& attr) {
+    for (const char* d : {"weapons/Rifles/", "weapons/SMG/", "weapons/Pistols/",
+                          "weapons/Blades/"}) {
+        const std::string w = QmTake(stock, d, 1, race, attr);
+        if (!w.empty()) return w;
     }
-    return type == "None" ? std::string() : type;
+    return std::string();
 }
 
 // `n` rounds that fit the weapon, or nothing for one that takes none.
@@ -1452,8 +1495,8 @@ std::string QmTakeRounds(std::map<std::string, int32_t>* stock, const std::strin
 }
 
 // The FIRST ISSUE, in one place so the bunker and `--issue` cannot drift: a
-// weapon in hand one (rifle, then SMG, then pistol, then a blade), a set of
-// armour, and fifty rounds that fit the weapon.  The order is the stock's own -- there is no
+// weapon in hand one, a set of armour, and fifty rounds that fit the weapon, as
+// far as the member can use them.  The order is the stock's own -- there is no
 // `WQuarterMaster` in any dump at all, so this is a POLICY, and it is the one
 // the shipped stock makes obvious: the 24 rows unlocked at `mission01` are
 // exactly a starting kit for six.
@@ -1461,21 +1504,18 @@ struct FirstIssue {
     std::string hand1, armour, ammo;
     int32_t ammoCount = 0;
 };
-FirstIssue PlanFirstIssue(std::map<std::string, int32_t>* stock, bool wantWeapon,
-                          bool wantArmour, const std::string& held,
-                          const std::vector<LiveEntity::InvItem>& pack) {
+FirstIssue PlanFirstIssue(std::map<std::string, int32_t>* stock, const LiveEntity& e) {
     FirstIssue out;
-    if (wantWeapon) {
-        for (const char* d : {"weapons/Rifles/", "weapons/SMG/", "weapons/Pistols/",
-                              "weapons/Blades/"}) {
-            out.hand1 = QmTake(stock, d, 1);
-            if (!out.hand1.empty()) break;
-        }
+    // An unarmed hand holds the race's punch, which is not a real weapon and
+    // does not count as armed.
+    if (!e.weapon.valid || e.unarmedHand[0]) {
+        out.hand1 = QmTakeWeapon(stock, e.raceType, e.attr);
     }
-    if (wantArmour) out.armour = QmTake(stock, "items/armor/", 1);
-    const std::string& weapon = out.hand1.empty() ? held : out.hand1;
+    if (!e.armour.valid) out.armour = QmTake(stock, "items/armor/", 1, e.raceType, e.attr);
+    const std::string weapon = !out.hand1.empty() ? out.hand1
+                               : e.unarmedHand[0] ? std::string() : e.weapon.path;
     const std::string type = AmmoTypeOf(weapon);
-    for (const LiveEntity::InvItem& it : pack) {
+    for (const LiveEntity::InvItem& it : e.inventory) {
         if (it.cls == "Ammo" && AmmoTypeOf(it.entPath) == type) return out;
     }
     out.ammo = QmTakeRounds(stock, weapon, 50);
@@ -1484,24 +1524,26 @@ FirstIssue PlanFirstIssue(std::map<std::string, int32_t>* stock, bool wantWeapon
 }
 
 void CampaignQuartermaster(std::map<std::string, int32_t>* stock) {
-    auto take = [&](const std::string& want, int32_t n) -> std::string {
-        return QmTake(stock, want, n);
-    };
     int issued = 0;
     for (RosterMember& m : g.camp.roster) {
         if (!m.inSquad || m.dead) continue;
+        const std::string race = RaceOf(m.entPath);
+        Attributes attr;
+        ft::Esh sheet;
+        std::string err;
+        const ft::EntProto* proto = StockProto(m.entPath);
+        if (proto != nullptr && proto->block.esh.GetNested("Attributes", &sheet, &err)) {
+            ReadAttributes(sheet, &attr, false);
+        }
         if (m.hand1.empty()) {
-            std::string w = take("weapons/Rifles/", 1);
-            if (w.empty()) w = take("weapons/SMG/", 1);
-            if (w.empty()) w = take("weapons/Pistols/", 1);
-            if (w.empty()) w = take("weapons/Blades/", 1);
+            const std::string w = QmTakeWeapon(stock, race, attr);
             if (!w.empty()) {
                 m.hand1 = w;
                 ++issued;
             }
         }
         if (m.armour.empty()) {
-            const std::string a = take("items/armor/", 1);
+            const std::string a = QmTake(stock, "items/armor/", 1, race, attr);
             if (!a.empty()) m.armour = a;
         }
         bool hasAmmo = false;
@@ -1786,11 +1828,7 @@ void IssueStartingEquipment() {
     for (int32_t idx : squad) {
         if (idx < 0 || static_cast<size_t>(idx) >= g.scenep->Entities().size()) continue;
         const LiveEntity& e = g.scenep->Entities()[static_cast<size_t>(idx)];
-        // An unarmed hand holds the race's punch, which is not a real weapon
-        // and does not count as armed.
-        const bool needWeapon = !e.weapon.valid || e.unarmedHand[0];
-        const FirstIssue plan = PlanFirstIssue(&kit, needWeapon, !e.armour.valid,
-                                               e.weapon.path, e.inventory);
+        const FirstIssue plan = PlanFirstIssue(&kit, e);
         std::string why;
         if (!plan.hand1.empty() && g.scenep->GiveItemByPath(idx, plan.hand1, 0, 1, &why)) {
             ++issued;

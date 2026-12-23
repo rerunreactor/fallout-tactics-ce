@@ -3123,6 +3123,30 @@ int32_t RangeClassFactor(const std::string& rangeType, bool* isLongRange) {
 
 }  // namespace
 
+namespace {
+void ApplyArmourToDerived(LiveEntity& e, const ArmourDef& a, int sign) {
+    if (!a.valid) return;
+    e.attr.armorClass += sign * a.armorClass;
+    for (int i = 0; i < kDamageTypeCount; ++i) {
+        e.attr.thresh[i] += sign * a.thresh[i];
+        e.attr.resist[i] += sign * a.resist[i];
+    }
+    // MILESTONE 25: the Effect block's skill deltas move with the slot too.
+    for (int i = 0; i < kSkillCount; ++i) e.attr.skills[i] += sign * a.skills[i];
+}
+
+// `Actor::CanUseItem @00558f60` for armour.
+bool ArmourUsable(const LiveEntity& e, const ArmourDef& a) {
+    return RaceCanUse(e.raceType, a.itemType, false) && MeetsNeeds(e.attr, a.needs, 0);
+}
+
+// `Collectable::ApplyEquip @005c23b0`: what the wearer can't use gives nothing.
+void WearArmour(LiveEntity& e) {
+    e.armourApplied = e.armour.valid && ArmourUsable(e, e.armour);
+    if (e.armourApplied) ApplyArmourToDerived(e, e.armour, +1);
+}
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Loading one actor's character sheet and equipment.
 // ---------------------------------------------------------------------------
@@ -3444,22 +3468,11 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
             e.armour = ArmourDef();
         }
         // MILESTONE 23 (§136.3's leftover).  Four `raider_07_inflig` instances
-        // leave `Armour_override` clear, so the raiderArmor reference is worn --
-        // and the original still logs them at AC 6, their bare agility, while
-        // the two `raider_06_infbas` wearing the SAME item log 11.  The two
-        // prototypes differ in exactly one thing: `Race Type` / `Item Type`
-        // "RaiderLarge" against "Raider".  An armour's `Item Type` names the
-        // character sprite its wearer switches to -- `Leather` ->
-        // `sprites/characters/LeatherMale.spr`, `Raider` -> `RaiderMale.spr`,
-        // and `Armour::ApplyEquip @005bf690` "only rebuilds the wearer's
-        // sprite" (§22) -- and the shipped sprite set has `RaiderMale`,
-        // `RaiderFemale`, `LeatherMale/Female`, `MetalMale/Female`, `Power`,
-        // `GhoulArmour`, `MutantArmour`, but NOTHING for `RaiderMaleLarge` or
-        // `RaiderMaleHuge`.  A size-variant body has no armoured sprite, the
-        // rebuild cannot happen, and the item sits in the slot conferring
-        // nothing.  The session's own ENT records are the check: every
-        // RaiderLarge reads 6 with or without the armour, every armoured
-        // Raider reads 11.
+        // wear raiderArmor and the original still logs them at AC 6, their bare
+        // agility, while the two `raider_06_infbas` wearing the SAME item log
+        // 11.  The first are "RaiderLarge", which can't use it, and
+        // `Collectable::ApplyEquip @005c23b0` gives nothing to a wearer whom
+        // `CanUseItem` refuses.
         // `Race Type`, or `Item Type` when the `.ent` states none -- the BOS
         // actors and the recruits carry only the latter, and the original's own
         // ENT records report "BOS" for them.
@@ -3467,23 +3480,10 @@ void Scene::LoadCombatant(LiveEntity& e, const Esh& instance, const EntProto* pr
         if (e.raceType.empty()) {
             if (const Esh* isrc = pick("Item Type")) isrc->GetString("Item Type", &e.raceType);
         }
-        auto endsWith = [](const std::string& v, const char* suffix) {
-            const size_t n = std::strlen(suffix);
-            return v.size() >= n && v.compare(v.size() - n, n, suffix) == 0;
-        };
-        const bool sizeVariantBody =
-            endsWith(e.raceType, "Large") || endsWith(e.raceType, "Huge");
-        if (e.armour.valid && !sizeVariantBody) {
-            e.attr.armorClass += e.armour.armorClass;
-            for (int i = 0; i < kDamageTypeCount; ++i) {
-                e.attr.thresh[i] += e.armour.thresh[i];
-                e.attr.resist[i] += e.armour.resist[i];
-            }
-            // MILESTONE 25: and the Effect block's SKILL deltas -- bosMetal's
-            // `sneak -25`, which is why the original logs the Lieutenant who
-            // wears it at sneak -7 where the port read 18.
-            for (int i = 0; i < kSkillCount; ++i) e.attr.skills[i] += e.armour.skills[i];
-        }
+        // MILESTONE 25: this includes the Effect block's SKILL deltas --
+        // bosMetal's `sneak -25`, which is why the original logs the Lieutenant
+        // who wears it at sneak -7 where the port read 18.
+        WearArmour(e);
         if (const EntityInstance* inv = ResolveRef(instance, "Inventory")) {
             std::vector<LiveEntity::InvItem> items;
             ReadInventoryList(inv->esh, &items);
@@ -3821,6 +3821,10 @@ bool Scene::ComputeHitChance(int32_t attackerIdx, int32_t targetIdx, HitTerms* o
     }
     if (!a.weapon.valid || a.weapon.Mode() == nullptr) {
         out->reason = "no weapon";
+        return false;
+    }
+    if (!CanUse(a, a.weapon, a.posture == "Prone")) {
+        out->reason = "Cannot use that item.";                       // log_itemNotAllowed
         return false;
     }
     const WeaponMode& mode = *a.weapon.Mode();
@@ -6106,10 +6110,27 @@ bool Scene::MoveToward(BaseAiState& s, float wx, float wz, bool run) {
 // better weapon from the pack or the ground (`SphereSearch_2 @005224c0`).
 // ---------------------------------------------------------------------------
 
+// `Actor::CanUseItem @00558f60` for a weapon.  Weapon Handling counts as 3
+// strength a rank here, and Bracing as 2 for someone standing with a big gun or
+// an energy weapon.  Its other refusals, a broken item and a crippled limb,
+// aren't in the port.
+bool Scene::CanUse(const LiveEntity& e, const WeaponDef& w, bool prone) const {
+    if (!RaceCanUse(e.raceType, w.itemType, prone)) return false;
+    int32_t bonus = 3 * e.attr.perks[kPerkWeaponHandling];
+    const WeaponMode* mode = w.Mode();
+    if (e.attr.perks[kPerkBracing] != 0 && e.posture == "Stand" && mode != nullptr &&
+        (mode->weaponSkill == "bigGuns" || mode->weaponSkill == "energyWeapons")) {
+        bonus += 2;
+    }
+    return MeetsNeeds(e.attr, w.needs, bonus);
+}
+
 // Whether a hand can attack: it has the rounds its mode uses, or the pack does.
+// Lying down doesn't count against it, as an enemy gets up for a weapon that
+// needs it (`DemeanourAttack`).
 bool Scene::HandUsable(const LiveEntity& e, int32_t hand) const {
     const WeaponDef& w = e.Hand(hand);
-    if (!w.valid) return false;
+    if (!w.valid || !CanUse(e, w, false)) return false;
     const WeaponMode* mode = w.Mode();
     return w.magazine <= 0 || mode == nullptr || e.HandAmmo(hand) >= mode->ammoUsage ||
            FindAmmo(e, hand) >= 0;
@@ -6254,6 +6275,12 @@ float Scene::DemeanourAttack(BaseAiState& s) {
     const int32_t tgt = s.currentTarget;
     const LiveEntity& t = m_entities[static_cast<size_t>(tgt)];
     AiChooseWeaponMode(s);
+    // RECONSTRUCTION: missions place enemies lying down with a weapon that
+    // can't be used that way.  They get up to a crouch first.
+    if (e.posture == "Prone" && !CanUse(e, e.weapon, true) && CanUse(e, e.weapon, false)) {
+        if (e.pendingPosture.empty()) SetPosture(s.entity, "Crouch");
+        return 1.0f;
+    }
 
     HitTerms terms;
     const bool canHit = ComputeHitChance(s.entity, tgt, &terms);
@@ -10075,17 +10102,6 @@ std::string Scene::TraceLoot() const {
 // slot and left the sheet alone.  That is why Mick came out of a `--campaign`
 // New Game at AC 8 (his bare agility) where the original logs him at 23:
 // agility 8 plus the 15 of the `bosLeather` the quartermaster hands him.
-void ApplyArmourToDerived(LiveEntity& e, const ArmourDef& a, int sign) {
-    if (!a.valid) return;
-    e.attr.armorClass += sign * a.armorClass;
-    for (int i = 0; i < kDamageTypeCount; ++i) {
-        e.attr.thresh[i] += sign * a.thresh[i];
-        e.attr.resist[i] += sign * a.resist[i];
-    }
-    // MILESTONE 25: the Effect block's skill deltas move with the slot too.
-    for (int i = 0; i < kSkillCount; ++i) e.attr.skills[i] += sign * a.skills[i];
-}
-
 bool Scene::ForceEquipByPath(int32_t index, const std::string& entPath,
                              std::string* whyNot) {
     if (index < 0 || static_cast<size_t>(index) >= m_entities.size()) {
@@ -10177,7 +10193,7 @@ bool Scene::GiveItemByPath(int32_t entity, const std::string& entPath, int32_t s
     if (slot == 2 && it.armour.valid && !e.armour.valid) {
         e.armour = it.armour;
         if (e.armour.path.empty()) e.armour.path = entPath;
-        ApplyArmourToDerived(e, e.armour, +1);
+        WearArmour(e);
         return true;
     }
     e.inventory.push_back(it);
@@ -10307,6 +10323,15 @@ LiveEntity::InvItem Scene::HeldItem(const WeaponDef& w) {
     return item;
 }
 
+bool Scene::CanWear(int32_t entity, const LiveEntity::InvItem& item) const {
+    const LiveEntity& e = m_entities[static_cast<size_t>(entity)];
+    ArmourDef a = item.armour;
+    std::string perr;
+    const EntProto* proto = m_protos->Get(item.entPath, &perr);
+    if (!a.valid && proto != nullptr) ReadArmour(proto->block.esh, &a);
+    return ArmourUsable(e, a);
+}
+
 bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyNot) {
     auto fail = [&](const char* why) {
         if (whyNot != nullptr) *whyNot = why;
@@ -10359,6 +10384,9 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         // simply displaces it, and unequipping puts it back (below).
         if (w.valid && !e.HandUnarmed(to)) return fail("hand is full");
     }
+    // `Actor::EquipItem @005546b0` asks `CanUseItem` for the armour slot only:
+    // anyone can hold any weapon, but not attack with it.
+    if (to == 2 && !CanWear(entity, item)) return fail("Cannot use that item.");
     if (to == 2 && e.armour.valid) return fail("already wearing armour");
     if (to == -1 && !CanLieOnGround(item.entPath)) return fail("That cannot be removed.");
 
@@ -10372,7 +10400,8 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         e.HandUnarmed(from) = e.Hand(from).valid;
     }
     else if (from == 2) {
-        ApplyArmourToDerived(e, e.armour, -1);
+        if (e.armourApplied) ApplyArmourToDerived(e, e.armour, -1);
+        e.armourApplied = false;
         e.armour = ArmourDef();
     }
     else {
@@ -10418,7 +10447,7 @@ bool Scene::MoveItem(int32_t entity, int32_t from, int32_t to, std::string* whyN
         }
         a.tagName = item.tagName;
         e.armour = a;
-        ApplyArmourToDerived(e, e.armour, +1);
+        WearArmour(e);
     } else if (to >= 3 || to == -1) {
         if (to != -1) {
             AddToInventory(e, item);

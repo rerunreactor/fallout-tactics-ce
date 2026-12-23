@@ -42,6 +42,7 @@ It was checked against the code. In the source, every approximation is labelled 
   - weapon modes: a weapon starts in its strongest mode when it's equipped, which for an automatic one is the burst. Enemies choose again every two seconds, and drop to single shots with fewer than 10 spare rounds or when a burst would hit more friend than foe;
   - both hands: an attack comes from the selected one, and each hand's weapon keeps its own rounds, in saves too;
   - ammunition: a weapon is loaded from its owner's pack when it's equipped or reloaded, and its rounds go back there when it's put away. What enemies carry is all they have, and it's left on the body;
+  - who can use what: each kind of character is limited to some weapon and armour types, and weapons and armour ask for a minimum of some stats, mostly strength (`Actor::CanUseItem@00558f60`). Anyone can hold a weapon, but attacking with one they can't use is refused. Armour they can't use can't be put on, and gives nothing to someone placed wearing it. Clubs, blades, spears, fists and miniguns can't be used lying down;
   - enemies' hands: every two seconds, an enemy puts away a gun it has no rounds for, and changes to the other hand or its fists. From a short weapon it changes to one that reaches further;
   - burst and spray allotment;
   - the shotgun cone's range multiplier;
@@ -177,7 +178,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | Vehicles in the turn queue | Only a vehicle with a driver is queued, and whether its turn is over is checked every tick. | The original queues every vehicle of a side and asks at each think, every 0.25 s; an empty vehicle's turn ends as soon as it starts, so neither shows. |
 | Bursts | Shots are allotted with the original's rule. Each target that takes a hit rolls one critical, as the original does, using our single-shot critical chance with the target's capped burst chance. | Whether the mode's damage multiplier applies to burst rolls is still open, and the original's critical chance (`CalculateAttackApproachScore@0061c170`) isn't ported. |
 | Blasts | A blast goes off at the moment of the throw or shot. A wall between the thrower and where a missed throw lands doesn't stop it. Each victim's critical uses the burst rule above. The blast's secondary damage (knock-over, stun, poison, radiation) isn't applied, and the AI doesn't avoid catching its own side. | The projectile's flight (`CombatFX`), `ApplySecondaryDamageEffects@00619cb0` and `ChooseWeaponModeAvoidingFriendlyFire@00520ac0` aren't ported. |
-| Large and Huge bodies | Get nothing from worn armour. | Inferred: no armoured sprites exist for them. |
+| Enemies lying down | An enemy with a weapon that can't be used lying down gets up to a crouch to attack. | How the original's AI gets them up isn't found. |
 | Death animations | Chosen from damage type and overkill. | Mapped from the sprite sequence names. |
 | Melee modes with no stated range | 2 m. | Every shipped melee mode that does state a range says 2 m. |
 
@@ -229,7 +230,7 @@ Differential-testing passes ran alongside milestones 22–25. Code comments tagg
 | How often encounters are rolled | Ten times per second of travel, at any frame rate. | The original means to do this too (its 1.25 patch notes say the frame rate should not alter the chance), but its timer never catches up with the clock, so it rolls on every frame (`TrySpawnRandomEncounter@006bad60`). |
 | What the squad brings to travel | Nothing. A vehicle doesn't make travel faster, and the Pathfinder, Explorer and Scout perks have no effect. The player isn't asked whether to avoid an encounter that the squad's Outdoorsman skill has spotted. | The port keeps no vehicle on the world map and has no screen for taking perks. The question isn't ported. |
 | Campaign clock | One game minute per world-map pixel travelled. | Nothing found reads the original's campaign clock. |
-| Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds that fit the weapon in hand. | There's no quartermaster window yet. |
+| Quartermaster | Each unarmed member gets a rifle, else an SMG, a pistol or a blade; armour if they have none; and 50 rounds that fit the weapon in hand. Nobody gets what they can't use. | There's no quartermaster window yet. |
 
 ### Sound
 

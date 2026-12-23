@@ -353,6 +353,7 @@ struct WeaponDef {
     std::string spritePath;
     std::string ammoType, ammoVariant;
     std::string loadedAmmo;          // the `.ent` of the rounds in the magazine
+    int32_t needs[7] = {0};          // what its `Requirements` ask of each SPECIAL stat
     std::string soundType;
     std::string primaryDamage = "normal";     // "Default Base Damage Type"
     std::string secondaryDamage;              // "Default Special Damage Type"
@@ -426,7 +427,16 @@ struct ArmourDef {
     // wears it at sneak **-7**, which is his 18 plus that -25.  Nothing else in
     // Brahmin Wood carries one, but reading it costs nothing.
     int32_t skills[kSkillCount] = {0};
+    int32_t needs[7] = {0};          // as WeaponDef
 };
+
+// Whether a character type may use an item type: `IsItemRestrictedForActorType
+// @00626e20`, which despite its name returns true for what is allowed.  The
+// types are the `Race Type` and `Item Type` of the data.
+bool RaceCanUse(const std::string& race, const std::string& itemType, bool prone);
+// `Collectable::MeetRequirementsCheck @005c1750`: no SPECIAL stat below what the
+// item asks for.  `strengthBonus` is what perks add for this test alone.
+bool MeetsNeeds(const Attributes& a, const int32_t needs[7], int32_t strengthBonus);
 
 // Both read one `<entity>` block as it is stored inside another entity's
 // `Hand1` / `Hand2` / `Armour` property (an esh type-4 payload).
