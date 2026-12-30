@@ -93,3 +93,9 @@ fot_data_test(fotgame.mission fotgame-mission)
 fot_data_test(fotgame.campaign fotgame-campaign)
 
 fot_data_test(cleanup cleanup)
+
+# Synthetic display tests do not need a video driver or the retail archives.
+add_executable(display_scale_test tests/display_scale.cpp)
+target_include_directories(display_scale_test PRIVATE game)
+target_link_libraries(display_scale_test PRIVATE fot_shared ${FOT_SDL2_TARGET})
+add_test(NAME display.scale COMMAND display_scale_test)

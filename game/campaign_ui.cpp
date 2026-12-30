@@ -675,7 +675,8 @@ void CampaignUi::DrawBriefing(Canvas* c, int32_t W, int32_t H) {
 // ---------------------------------------------------------------------------
 // The world map.
 // ---------------------------------------------------------------------------
-void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignState& s) {
+void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignState& s,
+                              int zoom, bool smooth) {
     const Style& st = m_ui->Styles();
     m_hot.clear();
     c->Fill(0, 0, W, H, 0x000000);
@@ -686,7 +687,16 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
     m_view[1] = vy0;
     m_view[2] = vx1;
     m_view[3] = vy1;
-    const int32_t vw = vx1 - vx0, vh = vy1 - vy0;
+    if (vx1 <= vx0 || vy1 <= vy0) return;
+    const int left = c->X(vx0), top = c->Y(vy0);
+    m_terrain.Resize(c->X(vx1) - left, c->Y(vy1) - top, zoom);
+    const int32_t vw = m_terrain.w, vh = m_terrain.h;
+    Canvas terrain;
+    terrain.fb = m_terrain.pixels.data();
+    terrain.w = vw;
+    terrain.h = vh;
+    terrain.SetClip(0, 0, vw, vh);
+    terrain.Fill(0, 0, vw, vh, 0x000000);
 
     // The world picture is the campaign's own 65 x 34 grid of 75 px `<zar>`
     // tiles, drawn 1:1 -- `WWorldWindow::RenderWorldView @006bbb00` blits one
@@ -708,16 +718,16 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
         const int32_t ty1 = std::min(f.gridH - 1, (oy + vh) / f.tilePx);
         for (int32_t ty = ty0; ty <= ty1; ++ty) {
             for (int32_t tx = tx0; tx <= tx1; ++tx) {
-                const int32_t px = vx0 + tx * f.tilePx - ox;
-                const int32_t py = vy0 + ty * f.tilePx - oy;
+                const int32_t px = tx * f.tilePx - ox;
+                const int32_t py = ty * f.tilePx - oy;
                 const CampaignTile& t = f.tiles[static_cast<size_t>(tx) * f.gridH + ty];
                 if (t.fog == 0) {
-                    c->Fill(px, py, px + f.tilePx, py + f.tilePx, 0x000000);
+                    terrain.Fill(px, py, px + f.tilePx, py + f.tilePx, 0x000000);
                     continue;
                 }
                 const std::vector<uint8_t>* art = TileArt(f, tx, ty);
                 if (art == nullptr) {
-                    c->Fill(px, py, px + f.tilePx, py + f.tilePx, 0x182818);
+                    terrain.Fill(px, py, px + f.tilePx, py + f.tilePx, 0x182818);
                     continue;
                 }
                 const int32_t aw = t.artW, ah = t.artH;
@@ -726,7 +736,7 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
                     for (int32_t x = 0; x < aw; ++x) {
                         const uint8_t* q = art->data() + (static_cast<size_t>(y) * aw + x) * 4;
                         if (q[3] == 0) continue;
-                        c->Pixel(px + x, py + y,
+                        terrain.Pixel(px + x, py + y,
                                  (static_cast<uint32_t>(q[0] >> dim) << 16) |
                                      (static_cast<uint32_t>(q[1] >> dim) << 8) | (q[2] >> dim),
                                  255);
@@ -736,9 +746,11 @@ void CampaignUi::DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignSta
         }
     }
 
+    m_terrain.Composite(c->fb + (top * c->Stride() + left) * 4, c->Stride() * 4, smooth);
+
     auto toScreen = [&](double px, double py, int32_t* outX, int32_t* outY) {
-        *outX = vx0 + static_cast<int32_t>(px) - ox;
-        *outY = vy0 + static_cast<int32_t>(py) - oy;
+        *outX = vx0 + (static_cast<int32_t>(px) - ox) * (vx1 - vx0) / vw;
+        *outY = vy0 + (static_cast<int32_t>(py) - oy) * (vy1 - vy0) / vh;
     };
 
     // The mission markers.  A `Covered` location is not drawn at all, which is
@@ -1005,8 +1017,8 @@ int CampaignUi::HitTest(int32_t x, int32_t y) const {
 
 bool CampaignUi::MapPointAt(int32_t x, int32_t y, double* px, double* py) const {
     if (x < m_view[0] || x >= m_view[2] || y < m_view[1] || y >= m_view[3]) return false;
-    *px = x - m_view[0] + m_mapOx;
-    *py = y - m_view[1] + m_mapOy;
+    *px = (x - m_view[0]) * m_terrain.w / (m_view[2] - m_view[0]) + m_mapOx;
+    *py = (y - m_view[1]) * m_terrain.h / (m_view[3] - m_view[1]) + m_mapOy;
     return true;
 }
 

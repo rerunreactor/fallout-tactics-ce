@@ -34,6 +34,7 @@
 #include "vfs.h"
 #include "ui.h"
 #include "launch.h"
+#include "map_layer.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -57,6 +58,22 @@ struct App {
     SDL_Renderer* renderer = nullptr;
     SDL_Texture* texture = nullptr;
     int W = 1024, H = 768;
+    // CE-only display option, not a reconstruction of a retail control.
+    bool retina = false;
+    int zoomPercent = 100;
+    int uiPercent = 100;
+    UiSize uiSize;
+    int UiX(int x) const { return uiSize.X(x, W); }
+    int UiY(int y) const { return uiSize.Y(y, H); }
+    int ViewportH() const { return H - Ui::BarHeight() * H / uiSize.h; }
+    void LayoutHud() {
+        const int percent = std::max(100, std::min({uiPercent, W * 100 / 800, H * 100 / 600}));
+        uiSize = {W * 100 / percent, H * 100 / percent};
+        ui.MouseMove(UiX(mouseX), UiY(mouseY));
+    }
+    bool smoothMap = false;
+    MapLayer map;
+    uint8_t* WorldPixels() { return retina ? map.pixels.data() : fb.data(); }
     std::vector<uint8_t> fb;
 
     int64_t camX = 0, camY = 0;
@@ -209,8 +226,8 @@ constexpr double kScrollPxPerSec = 640;  // PLACEHOLDER
 void ClampCamera() {
     const int64_t w = g.bounds[2] - g.bounds[0];
     const int64_t h = g.bounds[3] - g.bounds[1];
-    const int64_t lo0 = g.bounds[0] - 64, hi0 = g.bounds[0] + std::max<int64_t>(0, w - g.W) + 64;
-    const int64_t lo1 = g.bounds[1] - 64, hi1 = g.bounds[1] + std::max<int64_t>(0, h - g.H) + 64;
+    const int64_t lo0 = g.bounds[0] - 64, hi0 = g.bounds[0] + std::max<int64_t>(0, w - g.map.w) + 64;
+    const int64_t lo1 = g.bounds[1] - 64, hi1 = g.bounds[1] + std::max<int64_t>(0, h - g.map.h) + 64;
     if (g.camFx < lo0) g.camFx = lo0;
     if (g.camFx > hi0) g.camFx = hi0;
     if (g.camFy < lo1) g.camFy = lo1;
@@ -256,10 +273,10 @@ void DrawSelectionRing(const LiveEntity& e, uint8_t r, uint8_t gg, uint8_t b, in
             const double rrz = kRingRy - (thickness - 1) * 0.25 + t * 0.5;
             const int64_t px = static_cast<int64_t>(std::lround(cx + rr * std::cos(a))) - g.camX;
             const int64_t py = static_cast<int64_t>(std::lround(cy + rrz * std::sin(a))) - g.camY;
-            if (px < 0 || py < 0 || px >= g.W || py >= g.H) {
+            if (px < 0 || py < 0 || px >= g.map.w || py >= g.map.h) {
                 continue;
             }
-            uint8_t* d = g.fb.data() + (static_cast<size_t>(py) * g.W + px) * 4;
+            uint8_t* d = g.WorldPixels() + (static_cast<size_t>(py) * g.map.w + px) * 4;
             d[0] = r;
             d[1] = gg;
             d[2] = b;
@@ -273,10 +290,10 @@ void DrawSelectionRing(const LiveEntity& e, uint8_t r, uint8_t gg, uint8_t b, in
 // --path: the computed route, drawn as a projected polyline with a diamond on
 // every waypoint.  A debug overlay, not anything the game draws.
 void DrawPixel(int64_t px, int64_t py, uint8_t r, uint8_t gg, uint8_t b) {
-    if (px < 0 || py < 0 || px >= g.W || py >= g.H) {
+    if (px < 0 || py < 0 || px >= g.map.w || py >= g.map.h) {
         return;
     }
-    uint8_t* d = g.fb.data() + (static_cast<size_t>(py) * g.W + px) * 4;
+    uint8_t* d = g.WorldPixels() + (static_cast<size_t>(py) * g.map.w + px) * 4;
     d[0] = r;
     d[1] = gg;
     d[2] = b;
@@ -461,6 +478,8 @@ constexpr int32_t kBandThreshold = 15;
 // screen rect meets the box joins the selection.
 void BandSelect(int32_t x0, int32_t y0, int32_t x1, int32_t y1, bool add) {
     if (g.scenep == nullptr) return;
+    x0 = g.map.X(x0); x1 = g.map.X(x1);
+    y0 = g.map.Y(y0); y1 = g.map.Y(y1);
     if (x1 < x0) std::swap(x0, x1);
     if (y1 < y0) std::swap(y0, y1);
     const std::vector<LiveEntity>& ents = g.scenep->Entities();
@@ -511,6 +530,8 @@ bool RunFlagFor(const game::LiveEntity& e, bool shift) {
 // Returns true when the click was consumed.
 bool WorldClick(int32_t x, int32_t y, bool right, bool shift, bool ctrl) {
     if (g.scenep == nullptr) return false;
+    x = g.map.X(x);
+    y = g.map.Y(y);
     const int32_t hit = g.scenep->Pick(g.camX, g.camY, x, y);
     const std::vector<LiveEntity>& ents = g.scenep->Entities();
     const int32_t mine = g.scenep->SpawnPlayer();
@@ -1937,11 +1958,13 @@ void PaintLoadingScreen(const std::string& misPath, float progress) {
     const CampaignScreen was = g.camScreen;
     g.camScreen = CampaignScreen::Loading;
     Canvas c;
+    c.physicalW = g.W;
+    c.physicalH = g.H;
     c.fb = g.fb.data();
-    c.w = g.W;
-    c.h = g.H;
-    c.SetClip(0, 0, g.W, g.H);
-    g.camUi->DrawLoading(&c, g.W, g.H);
+    c.w = g.uiSize.w;
+    c.h = g.uiSize.h;
+    c.SetClip(0, 0, g.uiSize.w, g.uiSize.h);
+    g.camUi->DrawLoading(&c, g.uiSize.w, g.uiSize.h);
     PresentFrame(0);
     g.camScreen = was;
 }
@@ -2001,8 +2024,8 @@ bool CampaignEnterMission(const std::string& misPath, int32_t coreIndex,
     if (g.scenep->SpawnPoint(sp)) {
         int32_t cx = 0, cy = 0;
         ProjectWorldToScreen(sp[0], sp[1], sp[2], &cx, &cy);
-        g.camFx = cx - g.W / 2.0;
-        g.camFy = cy - g.H / 2.0;
+        g.camFx = cx - g.map.w / 2.0;
+        g.camFy = cy - g.map.h / 2.0;
     }
     ClampCamera();
     if (g.uiOn && g.ui.Ready()) {
@@ -2697,36 +2720,38 @@ void CampaignFrame(int64_t deltaMs) {
     g.camp.log.clear();
 
     Canvas c;
+    c.physicalW = g.W;
+    c.physicalH = g.H;
     c.fb = g.fb.data();
-    c.w = g.W;
-    c.h = g.H;
-    c.SetClip(0, 0, g.W, g.H);
-    g.camUi->SetMouse(g.mouseX, g.mouseY);
+    c.w = g.uiSize.w;
+    c.h = g.uiSize.h;
+    c.SetClip(0, 0, g.uiSize.w, g.uiSize.h);
+    g.camUi->SetMouse(g.UiX(g.mouseX), g.UiY(g.mouseY));
     switch (g.camScreen) {
-        case CampaignScreen::TitleMenu: g.camUi->DrawTitleMenu(&c, g.W, g.H); break;
-        case CampaignScreen::MainMenu: g.camUi->DrawMainMenu(&c, g.W, g.H); break;
+        case CampaignScreen::TitleMenu: g.camUi->DrawTitleMenu(&c, g.uiSize.w, g.uiSize.h); break;
+        case CampaignScreen::MainMenu: g.camUi->DrawMainMenu(&c, g.uiSize.w, g.uiSize.h); break;
         case CampaignScreen::Tutorials:
-        case CampaignScreen::Custom: g.camUi->DrawListMenu(&c, g.W, g.H); break;
-        case CampaignScreen::CharSelect: g.camUi->DrawCharSelect(&c, g.W, g.H); break;
-        case CampaignScreen::Briefing: g.camUi->DrawBriefing(&c, g.W, g.H); break;
+        case CampaignScreen::Custom: g.camUi->DrawListMenu(&c, g.uiSize.w, g.uiSize.h); break;
+        case CampaignScreen::CharSelect: g.camUi->DrawCharSelect(&c, g.uiSize.w, g.uiSize.h); break;
+        case CampaignScreen::Briefing: g.camUi->DrawBriefing(&c, g.uiSize.w, g.uiSize.h); break;
         case CampaignScreen::WorldMap:
             // The original's map window does this as it opens (`WWorldMapWindow@006b93f0`).
             g.camp.RevealFog(g.camp.posX, g.camp.posY);
-            g.camUi->DrawWorldMap(&c, g.W, g.H, g.camp);
+            g.camUi->DrawWorldMap(&c, g.uiSize.w, g.uiSize.h, g.camp, g.zoomPercent, g.smoothMap);
             break;
-        case CampaignScreen::Recruit: g.camUi->DrawRecruit(&c, g.W, g.H, g.camp); break;
-        case CampaignScreen::SaveGame: g.camUi->DrawSaveLoad(&c, g.W, g.H, true); break;
-        case CampaignScreen::LoadGame: g.camUi->DrawSaveLoad(&c, g.W, g.H, false); break;
+        case CampaignScreen::Recruit: g.camUi->DrawRecruit(&c, g.uiSize.w, g.uiSize.h, g.camp); break;
+        case CampaignScreen::SaveGame: g.camUi->DrawSaveLoad(&c, g.uiSize.w, g.uiSize.h, true); break;
+        case CampaignScreen::LoadGame: g.camUi->DrawSaveLoad(&c, g.uiSize.w, g.uiSize.h, false); break;
         // MILESTONE 21.
-        case CampaignScreen::Loading: g.camUi->DrawLoading(&c, g.W, g.H); break;
-        case CampaignScreen::EndScreen: g.camUi->DrawEndScreen(&c, g.W, g.H); break;
+        case CampaignScreen::Loading: g.camUi->DrawLoading(&c, g.uiSize.w, g.uiSize.h); break;
+        case CampaignScreen::EndScreen: g.camUi->DrawEndScreen(&c, g.uiSize.w, g.uiSize.h); break;
         default: break;
     }
     // The pointer, last, over everything. The OS cursor is hidden for the whole
     // run (see SDL_ShowCursor), and these screens aren't drawn by `Ui::Draw`,
     // which draws the mission's own cursor. Outside the window the OS draws
     // its own, so ours goes rather than sitting at the edge.
-    if (g.mouseIn) g.ui.DrawPointer(&c, g.mouseX, g.mouseY);
+    if (g.mouseIn) g.ui.DrawPointer(&c, g.UiX(g.mouseX), g.UiY(g.mouseY));
 }
 
 void RunCamScript() {
@@ -3011,6 +3036,34 @@ void Tick() {
     if (deltaMs < 0) deltaMs = 0;
     if (deltaMs > 250) deltaMs = 250;
 
+    auto ResizeView = [](int w, int h) {
+        if (!g.renderer || w < 64 || h < 64) return;
+        if (w != g.W || h != g.H) {
+            SDL_Texture* texture = SDL_CreateTexture(g.renderer, SDL_PIXELFORMAT_ABGR8888,
+                                                     SDL_TEXTUREACCESS_STREAMING, w, h);
+            if (!texture) return;
+            SDL_DestroyTexture(g.texture);
+            g.texture = texture;
+            g.W = w;
+            g.H = h;
+            g.fb.resize(static_cast<size_t>(w) * h * 4);
+            SDL_RenderSetLogicalSize(g.renderer, w, h);
+        }
+        g.LayoutHud();
+        const int oldW = g.map.w, oldH = g.map.h;
+        g.map.Resize(w, h, g.zoomPercent, g.retina);
+        g.camFx += (oldW - g.map.w) * 0.5;
+        g.camFy += (oldH - g.map.h) * 0.5;
+        if (g.scenep) ClampCamera();
+        if (g.retina) std::fprintf(stderr, "Retina: HUD %dx%d on %dx%d, map %dx%d, %d%%, filter %s\n",
+                     g.uiSize.w, g.uiSize.h, w, h, g.map.w, g.map.h, g.zoomPercent, g.smoothMap ? "linear" : "nearest");
+    };
+    if (g.retina && g.window && g.frameNo == 0) {
+        int width, height;
+        SDL_GetWindowSize(g.window, &width, &height);
+        ResizeView(width, height);
+    }
+
     // --- input ---
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -3021,6 +3074,37 @@ void Tick() {
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
                 const bool down = ev.type == SDL_KEYDOWN;
+                const auto key = ev.key.keysym.sym;
+                if (g.retina && g.window && ev.key.keysym.scancode == SDL_SCANCODE_G &&
+                    (ev.key.keysym.mod & KMOD_CTRL)) {
+                    if (down && !ev.key.repeat) {
+                        g.smoothMap = !g.smoothMap;
+                        g.ui.PushMessage(g.smoothMap ? "Map smoothing: on" : "Map smoothing: off");
+                        std::fprintf(stderr, "Map smoothing: %s\n", g.smoothMap ? "on" : "off");
+                    }
+                    break;
+                }
+                if (g.retina && g.window && (key == SDLK_EQUALS || key == SDLK_PLUS || key == SDLK_KP_PLUS ||
+                                 key == SDLK_MINUS || key == SDLK_KP_MINUS)) {
+                    if (down && !ev.key.repeat) {
+                        int width, height;
+                        SDL_GetWindowSize(g.window, &width, &height);
+                        const int delta = (key == SDLK_MINUS || key == SDLK_KP_MINUS) ? -10 : 10;
+                        if (ev.key.keysym.mod & KMOD_CTRL) {
+                            const int limit = std::clamp(std::min(g.W / 8, g.H / 6), 100, 300);
+                            g.uiPercent = std::clamp(std::min(g.uiPercent, limit) +
+                                                     (delta > 0 ? 25 : -25), 100, limit);
+                            g.LayoutHud();
+                            g.ui.PushMessage("UI: " + std::to_string(g.uiPercent) + "%");
+                            std::fprintf(stderr, "UI %d%%: %dx%d, map %dx%d\n", g.uiPercent,
+                                         g.uiSize.w, g.uiSize.h, g.map.w, g.map.h);
+                        } else {
+                            g.zoomPercent = std::clamp(g.zoomPercent + delta, 100, 200);
+                            ResizeView(width, height);
+                        }
+                    }
+                    break;
+                }
                 switch (ev.key.keysym.sym) {
                     case SDLK_LEFT: g.keyLeft = down; break;
                     case SDLK_RIGHT: g.keyRight = down; break;
@@ -3135,10 +3219,10 @@ void Tick() {
                 // up, so the hover highlight follows it there rather than in
                 // the mission interface underneath.
                 if (g.campaignMode && g.camScreen != CampaignScreen::None && g.camUi) {
-                    g.camUi->SetMouse(ev.motion.x, ev.motion.y);
+                    g.camUi->SetMouse(g.UiX(ev.motion.x), g.UiY(ev.motion.y));
                     break;
                 }
-                if (g.uiOn && g.ui.Ready()) g.ui.MouseMove(ev.motion.x, ev.motion.y);
+                if (g.uiOn && g.ui.Ready()) g.ui.MouseMove(g.UiX(ev.motion.x), g.UiY(ev.motion.y));
                 break;
             case SDL_MOUSEBUTTONUP: {
                 // A press or release happens where the pointer is, even with no
@@ -3150,10 +3234,10 @@ void Tick() {
                 g.bandActive = false;
                 bool taken = false;
                 if (g.uiOn && g.ui.Ready()) {
-                    taken = g.ui.MouseUp(g.scenep, ev.button.x, ev.button.y,
+                    taken = g.ui.MouseUp(g.scenep, g.UiX(ev.button.x), g.UiY(ev.button.y),
                                          ev.button.button == SDL_BUTTON_RIGHT);
                 }
-                if (!band || (taken && ev.button.y >= Ui::ViewportHeight(g.H))) break;
+                if (!band || (taken && ev.button.y >= g.ViewportH())) break;
                 const int32_t dx = ev.button.x - g.bandX0, dy = ev.button.y - g.bandY0;
                 const SDL_Keymod km = SDL_GetModState();
                 if (dx * dx + dy * dy > kBandThreshold * kBandThreshold) {
@@ -3170,14 +3254,7 @@ void Tick() {
                     g.mouseIn = false;
                 } else if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED &&
                            ev.window.data1 >= 64 && ev.window.data2 >= 64) {
-                    g.W = ev.window.data1;
-                    g.H = ev.window.data2;
-                    g.fb.assign(static_cast<size_t>(g.W) * g.H * 4, 0);
-                    if (g.texture != nullptr) {
-                        SDL_DestroyTexture(g.texture);
-                    }
-                    g.texture = SDL_CreateTexture(g.renderer, SDL_PIXELFORMAT_ABGR8888,
-                                                  SDL_TEXTUREACCESS_STREAMING, g.W, g.H);
+                    ResizeView(ev.window.data1, ev.window.data2);
                 }
                 break;
             case SDL_MOUSEBUTTONDOWN:
@@ -3198,7 +3275,7 @@ void Tick() {
                 g.mouseIn = true;
                 if (g.campaignMode && g.camScreen != CampaignScreen::None) {
                     if (ev.button.button == SDL_BUTTON_LEFT) {
-                        CampaignClick(ev.button.x, ev.button.y);
+                        CampaignClick(g.UiX(ev.button.x), g.UiY(ev.button.y));
                     }
                     break;
                 }
@@ -3206,7 +3283,7 @@ void Tick() {
                 // it when the interface did not take it -- which is what the
                 // window manager's own hit test does.
                 if (g.uiOn && g.ui.Ready() &&
-                    g.ui.MouseDown(g.scenep, ev.button.x, ev.button.y,
+                    g.ui.MouseDown(g.scenep, g.UiX(ev.button.x), g.UiY(ev.button.y),
                                    ev.button.button == SDL_BUTTON_RIGHT)) {
                     break;
                 }
@@ -3326,11 +3403,11 @@ void Tick() {
     // bottom 128 px, so it is not the middle of the window.
     if (g.audio.Enabled()) {
         int32_t wx = 0, wz = 0;
-        const int32_t vh = g.uiOn ? Ui::ViewportHeight(g.H) : g.H;
+        const int32_t vh = g.uiOn ? g.ViewportH() : g.H;
         // ScreenToGround writes the point whether or not it found a floor
         // there (it returns false only to say "no walkable surface"), and the
         // listener wants the point either way.
-        g.scenep->ScreenToGround(g.camX, g.camY, g.W / 2, vh / 2, &wx, &wz);
+        g.scenep->ScreenToGround(g.camX, g.camY, g.map.w / 2, g.map.Y(vh / 2), &wx, &wz);
         g.scenep->SetListener(wx, wz);
         g.audio.SetTick(g.scenep->Ticks());
     }
@@ -3358,8 +3435,8 @@ void Tick() {
         const LiveEntity& e = g.scenep->Entities()[static_cast<size_t>(g.scenep->Selected())];
         int32_t cx = 0, cy = 0;
         ProjectWorldToScreen(e.world[0], e.world[1], e.world[2], &cx, &cy);
-        g.camFx = cx - g.W / 2.0;
-        g.camFy = cy - g.H / 2.0;
+        g.camFx = cx - g.map.w / 2.0;
+        g.camFy = cy - g.map.h / 2.0;
         ClampCamera();
     }
     if (g.uiOn && g.ui.Ready()) {
@@ -3375,14 +3452,14 @@ void Tick() {
             const LiveEntity& ce = g.scenep->Entities()[static_cast<size_t>(cr)];
             int32_t cx = 0, cy = 0;
             ProjectWorldToScreen(ce.world[0], ce.world[1], ce.world[2], &cx, &cy);
-            g.camFx = cx - g.W / 2.0;
-            g.camFy = cy - Ui::ViewportHeight(g.H) / 2.0;
+            g.camFx = cx - g.map.w / 2.0;
+            g.camFy = cy - g.map.Y(g.ViewportH()) / 2.0;
             ClampCamera();
         }
     }
     RenderStats st;
     const uint64_t t0 = SDL_GetPerformanceCounter();
-    g.scenep->Render(g.camX, g.camY, g.W, g.H, g.fb.data(), &st);
+    g.scenep->Render(g.camX, g.camY, g.map.w, g.map.h, g.WorldPixels(), &st);
     g.renderTicks += SDL_GetPerformanceCounter() - t0;
     g.renderFrames += 1;
     g.lastStats = st;
@@ -3411,6 +3488,7 @@ void Tick() {
         }
     }
     if (g.scenep->Selected() >= 0 && g.drawPath) DrawPath(g.scenep->Selected());
+    if (g.retina) g.map.Composite(g.fb.data(), g.W * 4, g.smoothMap);
     // The band box, while the button is down.
     if (g.bandActive) {
         int32_t x0 = std::min(g.bandX0, g.bandX1), x1 = std::max(g.bandX0, g.bandX1);
@@ -3466,8 +3544,8 @@ void Tick() {
             const LiveEntity& ce = g.scenep->Entities()[static_cast<size_t>(c)];
             int32_t cx = 0, cy = 0;
             ProjectWorldToScreen(ce.world[0], ce.world[1], ce.world[2], &cx, &cy);
-            g.camFx = cx - g.W / 2.0;
-            g.camFy = cy - g.H / 2.0;
+            g.camFx = cx - g.map.w / 2.0;
+            g.camFy = cy - g.map.h / 2.0;
             ClampCamera();
         }
     }
@@ -3511,8 +3589,10 @@ void Tick() {
 
     // MILESTONE 9: the interface, over the finished world frame.
     if (g.uiOn && g.ui.Ready()) {
+        g.ui.SetCamera(g.camX, g.camY);
+        g.ui.SetMapScale(double(g.map.w) / g.uiSize.w, double(g.map.h) / g.uiSize.h);
         RunUiScript();
-        g.ui.Draw(g.scenep, g.fb.data(), g.W, g.H);
+        g.ui.Draw(g.scenep, g.fb.data(), g.uiSize.w, g.uiSize.h, g.W, g.H);
     }
 
     // MILESTONE 14: one line per RENDERED frame, so a script can assert that
@@ -3620,6 +3700,7 @@ void Usage() {
                  "  --click N:x,y                          synthetic click at frame N\n"
                  "  --scroll N:dx,dy                       synthetic scroll at frame N\n"
                  "  --bench N                              N frames, scrolling, then fps\n"
+                 "  --retina                               2x map and UI with independent zoom keys\n"
                  "  --headless                             no window, fixed 33 ms steps\n"
                  "  --no-interp                            draw at the tick-exact position\n"
                  "  --trace-screen i[,j...]                per-frame screen anchor of those\n"
@@ -3912,6 +3993,8 @@ static int RunGame(int argc, char** argv) {
         } else if (a == "--scroll") {
             g.script.push_back(std::string("") + next("--scroll"));
             g.script.back().insert(g.script.back().find(':') + 1, "scroll:");
+        } else if (a == "--retina") {
+            g.retina = true;
         } else if (a == "--headless") {
             g.headless = true;
         } else if (a == "--manifest") {
@@ -4843,16 +4926,19 @@ static int RunGame(int argc, char** argv) {
     g.W = static_cast<int>(size[0]);
     g.H = static_cast<int>(size[1]);
     g.fb.assign(static_cast<size_t>(g.W) * g.H * 4, 0);
+    if (g.retina) g.uiPercent = g.zoomPercent = 200;
+    g.LayoutHud();
+    g.map.Resize(g.W, g.H, g.zoomPercent, g.retina);
     g.scenep->ScreenBounds(g.bounds);
     if (haveCentre) {
         int32_t cx = 0, cy = 0;
         ProjectWorldToScreen(static_cast<int32_t>(centre[0]), static_cast<int32_t>(centre[1]),
                              static_cast<int32_t>(centre[2]), &cx, &cy);
-        g.camFx = cx - g.W / 2.0;
-        g.camFy = cy - g.H / 2.0;
+        g.camFx = cx - g.map.w / 2.0;
+        g.camFy = cy - g.map.h / 2.0;
     } else {
-        g.camFx = (g.bounds[0] + g.bounds[2]) / 2.0 - g.W / 2.0;
-        g.camFy = (g.bounds[1] + g.bounds[3]) / 2.0 - g.H / 2.0;
+        g.camFx = (g.bounds[0] + g.bounds[2]) / 2.0 - g.map.w / 2.0;
+        g.camFy = (g.bounds[1] + g.bounds[3]) / 2.0 - g.map.h / 2.0;
     }
     if (!campaignOnly) {
         ClampCamera();

@@ -351,7 +351,7 @@ std::string Ui::PickCursor(Scene* scene) {
     }
 
     if (scene == nullptr) return "normal";
-    const int32_t hit = scene->Pick(m_camX, m_camY, m_mouseX, m_mouseY);
+    const int32_t hit = scene->Pick(m_camX, m_camY, int(m_mouseX * m_mapX), int(m_mouseY * m_mapY));
     const std::vector<LiveEntity>& ents = scene->Entities();
     const bool haveHit = hit >= 0 && static_cast<size_t>(hit) < ents.size();
 
@@ -408,7 +408,7 @@ std::string Ui::PickCursor(Scene* scene) {
 
     // 7. the ground.
     int32_t wx = 0, wz = 0;
-    if (!scene->ScreenToGround(m_camX, m_camY, m_mouseX, m_mouseY, &wx, &wz)) return "moveBad";
+    if (!scene->ScreenToGround(m_camX, m_camY, int(m_mouseX * m_mapX), int(m_mouseY * m_mapY), &wx, &wz)) return "moveBad";
     const bool formation = (m_formationMode != 0) != m_formationInvert;
     return formation ? "moveFormation" : "move";
 }
@@ -448,12 +448,14 @@ Ui::Rect Ui::Modal(int32_t w, int32_t h) const {
 // ---------------------------------------------------------------------------
 // The frame.
 // ---------------------------------------------------------------------------
-void Ui::Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H) {
+void Ui::Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H, int physicalW, int physicalH) {
     if (!m_ready) return;
     m_W = W;
     m_H = H;
     Canvas c;
     c.fb = fb;
+    c.physicalW = physicalW;
+    c.physicalH = physicalH;
     c.w = W;
     c.h = H;
     c.SetClip(0, 0, W, H);
@@ -492,7 +494,7 @@ void Ui::Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H) {
     // person on the list."  The delay isn't recovered; the list shows at once.
     if (m_tooltip.empty() && m_screen == UiScreen::None && m_mouseX >= 0 && m_mouseY >= 0 &&
         m_mouseY < BarY()) {
-        const int32_t hit = scene->Pick(m_camX, m_camY, m_mouseX, m_mouseY);
+        const int32_t hit = scene->Pick(m_camX, m_camY, int(m_mouseX * m_mapX), int(m_mouseY * m_mapY));
         if (hit >= 0 && scene->Entities()[static_cast<size_t>(hit)].isVehicle) {
             for (int32_t o : scene->VehicleOccupants(hit)) {
                 if (!m_tooltip.empty()) m_tooltip += ", ";
@@ -948,8 +950,8 @@ void Ui::DrawMinimap(Scene* scene, Canvas* c, int32_t bx, int32_t by) {
     if (n.nx <= 0 || n.nz <= 0) return;
     const double scale = kMiniZoom[m_miniZoom < 0 ? 0 : (m_miniZoom > 2 ? 2 : m_miniZoom)];
     // The world-screen point under the middle of the viewport.
-    const double ccx = static_cast<double>(m_camX) + m_W * 0.5;
-    const double ccy = static_cast<double>(m_camY) + ViewportHeight(m_H) * 0.5;
+    const double ccx = static_cast<double>(m_camX) + m_W * m_mapX * 0.5;
+    const double ccy = static_cast<double>(m_camY) + ViewportHeight(m_H) * m_mapY * 0.5;
     // The projection carries an elevation term (screenY = -3(x + z) - 7y), so
     // inverting a screen point needs a reference elevation or the whole map
     // lands 7 * y pixels away from the camera.  The reference is the selected
@@ -2785,8 +2787,8 @@ void Ui::DrawFloatingText(Canvas* c, const LiveEntity& e, const std::string& tex
     const int32_t lh = f.Height() + 1;
     // The same ground anchor the selection ring uses: the bottom-centre of the
     // entity's own drawn rect, not the projection of its world cell.
-    const int32_t cx = static_cast<int32_t>((e.rect[0] + e.rect[2]) / 2 - m_camX);
-    const int32_t foot = static_cast<int32_t>(e.rect[3] - m_camY);
+    const int32_t cx = static_cast<int32_t>(((e.rect[0] + e.rect[2]) / 2 - m_camX) / m_mapX);
+    const int32_t foot = static_cast<int32_t>((e.rect[3] - m_camY) / m_mapY);
     int32_t y = foot - kFloatLift - static_cast<int32_t>(lines.size()) * lh;
     y = std::max<int32_t>(2, y);
     for (const std::string& l : lines) {

@@ -181,18 +181,23 @@ void Canvas::SetClip(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
 
 void Canvas::Pixel(int32_t x, int32_t y, uint32_t rgb, uint8_t a) {
     if (x < clip[0] || y < clip[1] || x >= clip[2] || y >= clip[3] || a == 0) return;
-    uint8_t* d = fb + (static_cast<size_t>(y) * w + x) * 4;
+    const int right = X(x + 1), bottom = Y(y + 1);
     const uint8_t sr = static_cast<uint8_t>(rgb >> 16);
     const uint8_t sg = static_cast<uint8_t>(rgb >> 8);
     const uint8_t sb = static_cast<uint8_t>(rgb);
-    if (a == 255) {
-        d[0] = sr; d[1] = sg; d[2] = sb; d[3] = 255;
-        return;
+    for (int py = Y(y); py < bottom; ++py) {
+        for (int px = X(x); px < right; ++px) {
+            uint8_t* d = fb + (static_cast<size_t>(py) * Stride() + px) * 4;
+            if (a == 255) {
+                d[0] = sr; d[1] = sg; d[2] = sb;
+            } else {
+                d[0] = static_cast<uint8_t>((sr * a + d[0] * (255 - a)) / 255);
+                d[1] = static_cast<uint8_t>((sg * a + d[1] * (255 - a)) / 255);
+                d[2] = static_cast<uint8_t>((sb * a + d[2] * (255 - a)) / 255);
+            }
+            d[3] = 255;
+        }
     }
-    d[0] = static_cast<uint8_t>((sr * a + d[0] * (255 - a)) / 255);
-    d[1] = static_cast<uint8_t>((sg * a + d[1] * (255 - a)) / 255);
-    d[2] = static_cast<uint8_t>((sb * a + d[2] * (255 - a)) / 255);
-    d[3] = 255;
 }
 
 void Canvas::Fill(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t rgb, uint8_t a) {

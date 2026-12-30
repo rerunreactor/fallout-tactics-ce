@@ -110,7 +110,19 @@ struct Art {
 
 // The window framebuffer, with a clip rectangle.  `fb` is the same RGBA buffer
 // `Scene::Render` paints into.
+// Logical UI coordinates over the native framebuffer. Round edges up so
+// the inverse transform for a mouse pixel is an integer division.
+struct UiSize {
+    int w = 0, h = 0;
+    int X(int x, int width) const { return x * w / width; }
+    int Y(int y, int height) const { return y * h / height; }
+};
+
 struct Canvas {
+    int physicalW = 0, physicalH = 0;
+    int Stride() const { return physicalW ? physicalW : w; }
+    int X(int x) const { return physicalW ? (x * physicalW + w - 1) / w : x; }
+    int Y(int y) const { return physicalH ? (y * physicalH + h - 1) / h : y; }
     uint8_t* fb = nullptr;
     int32_t w = 0, h = 0;
     int32_t clip[4] = {0, 0, 0, 0};     // x0, y0, x1, y1
@@ -382,6 +394,7 @@ public:
     // same resource root, style and string table as the in-mission interface.
     ResourceRoot* Resources() { return m_res.get(); }
     const Style& Styles() const { return m_style; }
+    void SetMapScale(double x, double y) { m_mapX = x; m_mapY = y; }
     void SetCamera(int64_t x, int64_t y) { m_camX = x; m_camY = y; }
     const Locale& Strings() const { return m_loc; }
     std::string ItemName(const std::string& displayName) const;
@@ -406,7 +419,7 @@ public:
     static std::vector<int32_t> SquadList(const Scene* scene);
 
     // One frame.  `fb` is the window's RGBA buffer.
-    void Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H);
+    void Draw(Scene* scene, uint8_t* fb, int32_t W, int32_t H, int physicalW = 0, int physicalH = 0);
 
     // --- MILESTONE 18: the cursor ------------------------------------------
     // Which cursor the pointer is showing, by its `cursors.cfg` name without
@@ -604,6 +617,7 @@ private:
     int64_t m_cellClickMs = -100000;
 
     // milestone 10
+    double m_mapX = 1, m_mapY = 1;
     int64_t m_camX = 0, m_camY = 0;
     // MILESTONE 22 (VIDEO_GAPS M7): the minimap's zoom step (0/1/2 -- the
     // shipped `gui/misc/pmap/small|medium|large.zar` rings) and the rect the
