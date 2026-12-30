@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "map_layer.h"
 #include "campaign.h"
 #include "combat.h"
 
@@ -138,7 +139,8 @@ public:
     void DrawListMenu(Canvas* c, int32_t W, int32_t H);
     void DrawCharSelect(Canvas* c, int32_t W, int32_t H);
     void DrawBriefing(Canvas* c, int32_t W, int32_t H);
-    void DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignState& s);
+    void DrawWorldMap(Canvas* c, int32_t W, int32_t H, const CampaignState& s,
+                      int zoom = 100, bool smooth = false);
     void DrawRecruit(Canvas* c, int32_t W, int32_t H, const CampaignState& s);
     void DrawSaveLoad(Canvas* c, int32_t W, int32_t H, bool saving);
 
@@ -213,6 +215,7 @@ private:
     std::vector<Hot> m_hot;
     int32_t m_mx = -1, m_my = -1;
     int32_t m_view[4] = {0, 0, 0, 0};
+    MapLayer m_terrain;
     int32_t m_mapOx = 0, m_mapOy = 0;
     int32_t m_squadScreen[2] = {0, 0};
     std::map<uint32_t, std::vector<uint8_t>> m_tileCache;

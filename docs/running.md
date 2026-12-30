@@ -84,6 +84,22 @@ Without `--campaign-start`, the map loads as stored, placeholder actors included
 
 If you run `fotgame` from the folder that contains `core`, you can leave out `--assets`.
 
+### Independent map and UI scaling (optional)
+
+On a high-resolution display, run `fotgame --campaign --assets /path/to/core --retina`.
+This CE display option starts the map and interface at 200%. The UI scale is
+limited to keep at least 800 × 600 logical pixels when the window permits.
+The window still uses its original output resolution.
+
+| Input with `--retina` | Action |
+|---|---|
+| `+` (or `=`) / `-` | Zoom the tactical and world maps by 10 percentage points (100–200%). |
+| `Ctrl` + `+` / `Ctrl` + `-` | Resize the interface by 25 percentage points (100–300%, subject to window size). |
+| `Ctrl` + `G` | Toggle linear filtering for map pixels only (SDL 2.0.16 or later). Nearest neighbor is the default. |
+
+These settings last for the current session. Without `--retina`, the original
+scale and key handling are unchanged.
+
 ### Controls
 
 These are the game's own bindings, taken from its `help.txt` and `keys.cfg`. `fotgame` builds them in rather than reading `keys.cfg`, and implements only part of that file.
@@ -180,6 +196,7 @@ Some values need explaining:
 
 | Option | Meaning |
 |---|---|
+| `--retina` | Enable independent map and UI scaling. |
 | `--size w,h` | Window size. Default: `1024,768`. |
 | `--centre x,z` or `x,y,z` | Start the camera on a world point. `--center` also works. |
 | `--time HH:MM` | Move the world clock on to this time of day, which drives the lighting. Without it, the world starts at 06:29 on the first day, or where the campaign's clock stands. |
